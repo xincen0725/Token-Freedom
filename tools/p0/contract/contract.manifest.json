@@ -1,0 +1,1065 @@
+﻿{
+  "schema_version": 1,
+  "source": {
+    "runtime_openapi": {
+      "provenance": "captured live from the old implementation service (verdict F1, two runs byte-identical)",
+      "captured_from": "http://127.0.0.1:8800/openapi.json",
+      "bytes": 79577,
+      "sha256": "69F2D526CA12B458857514BD6FAFA4476F46D04ED37F523792E7D32F9E48DB03",
+      "openapi_version": "3.1.0",
+      "path_count": 78,
+      "local_copy": "_internal/p0/runtime-openapi.json"
+    },
+    "ast_extract": {
+      "provenance": "AST extraction from the old repository checkout; handler-fields payloads cross-checked between both extractions",
+      "files": {
+        "console": "src/apihub/console/routes.py",
+        "api": "src/apihub/api/routes.py",
+        "app": "src/apihub/app.py"
+      },
+      "line_semantics": "function def line of each handler"
+    },
+    "model_path_note": "the source registers /api/console/ext/providers/{provider_id}/models/{model:path}; FastAPI expands the :path converter to {model} in the runtime OpenAPI. the Go contract uses the runtime form {model} (verdict F2).",
+    "auth_semantics": "none: no dependency; api_key: Depends(require_api_key) on src/apihub/api/routes.py; loopback: _guard(request) at the top of every src/apihub/console/routes.py handler (403 for non-loopback clients)."
+  },
+  "_tier_semantics": "T0=前端零引用但仍在运行时路由表; T1=前端模板式动态拼接(accountAction data-action 四分支 enabled/test/refresh/trash + accounts/ 前缀模板族); T2=前端字面量直接引用。定档：verdict 8 条 T0 + lead 合流 1 条（credential/renew/{session_id}/cancel，同零引用判据），共 9 条；egress/slots POST 由 lead 按 verdict 翻案为 T2。",
+  "public": [
+    {
+      "path": "/",
+      "method": "GET",
+      "handler": "root",
+      "file": "src/apihub/app.py",
+      "line": 903,
+      "auth": "none"
+    },
+    {
+      "path": "/health",
+      "method": "GET",
+      "handler": "health",
+      "file": "src/apihub/api/routes.py",
+      "line": 1236,
+      "auth": "none"
+    },
+    {
+      "path": "/v1/chat/completions",
+      "method": "POST",
+      "handler": "chat_completions",
+      "file": "src/apihub/api/routes.py",
+      "line": 1431,
+      "auth": "api_key"
+    },
+    {
+      "path": "/v1/messages",
+      "method": "POST",
+      "handler": "messages",
+      "file": "src/apihub/api/routes.py",
+      "line": 1471,
+      "auth": "api_key"
+    },
+    {
+      "path": "/v1/models",
+      "method": "GET",
+      "handler": "list_models",
+      "file": "src/apihub/api/routes.py",
+      "line": 1272,
+      "auth": "api_key"
+    },
+    {
+      "path": "/v1/responses",
+      "method": "POST",
+      "handler": "responses",
+      "file": "src/apihub/api/routes.py",
+      "line": 1504,
+      "auth": "api_key"
+    },
+    {
+      "path": "/v1/tools/agentic_search",
+      "method": "POST",
+      "handler": "agentic_search_tool",
+      "file": "src/apihub/api/routes.py",
+      "line": 1278,
+      "auth": "api_key"
+    },
+    {
+      "path": "/v1/tools/tavily_search",
+      "method": "POST",
+      "handler": "tavily_search_tool",
+      "file": "src/apihub/api/routes.py",
+      "line": 1304,
+      "auth": "api_key"
+    }
+  ],
+  "console": [
+    {
+      "path": "/api/console/accounts/{provider_id}/activity",
+      "method": "GET",
+      "handler": "console_account_activity",
+      "file": "src/apihub/console/routes.py",
+      "line": 2333,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [
+        "account",
+        "limit",
+        "range",
+        "result",
+        "task"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/claim",
+      "method": "POST",
+      "handler": "console_claim_start",
+      "file": "src/apihub/console/routes.py",
+      "line": 1118,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [
+        "key_index"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/claim/{session_id}",
+      "method": "GET",
+      "handler": "console_claim_poll",
+      "file": "src/apihub/console/routes.py",
+      "line": 1184,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/egress",
+      "method": "POST",
+      "handler": "console_account_egress",
+      "file": "src/apihub/console/routes.py",
+      "line": 935,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "account_id",
+        "egress_id"
+      ]
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/enabled",
+      "method": "POST",
+      "handler": "console_account_enabled",
+      "file": "src/apihub/console/routes.py",
+      "line": 852,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "account_id",
+        "enabled"
+      ]
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/export",
+      "method": "GET",
+      "handler": "console_account_export",
+      "file": "src/apihub/console/routes.py",
+      "line": 1555,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/import",
+      "method": "POST",
+      "handler": "console_account_import",
+      "file": "src/apihub/console/routes.py",
+      "line": 1479,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/label",
+      "method": "POST",
+      "handler": "console_account_label",
+      "file": "src/apihub/console/routes.py",
+      "line": 868,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "account_id",
+        "label"
+      ]
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/login",
+      "method": "POST",
+      "handler": "console_login_start",
+      "file": "src/apihub/console/routes.py",
+      "line": 1086,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/login/{session_id}",
+      "method": "GET",
+      "handler": "console_login_poll",
+      "file": "src/apihub/console/routes.py",
+      "line": 1431,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/login/{session_id}/cancel",
+      "method": "POST",
+      "handler": "console_login_cancel",
+      "file": "src/apihub/console/routes.py",
+      "line": 1444,
+      "tier": "T0",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/login/{session_id}/code",
+      "method": "POST",
+      "handler": "console_login_submit_code",
+      "file": "src/apihub/console/routes.py",
+      "line": 1456,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "code"
+      ]
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/magicubes-http",
+      "method": "POST",
+      "handler": "console_checkin_start",
+      "file": "src/apihub/console/routes.py",
+      "line": 1199,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [
+        "key_index"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/magicubes-http/{session_id}",
+      "method": "GET",
+      "handler": "console_checkin_poll",
+      "file": "src/apihub/console/routes.py",
+      "line": 1263,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/pat",
+      "method": "POST",
+      "handler": "console_account_pat",
+      "file": "src/apihub/console/routes.py",
+      "line": 1499,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/refresh",
+      "method": "POST",
+      "handler": "console_account_refresh",
+      "file": "src/apihub/console/routes.py",
+      "line": 1020,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "account_id"
+      ]
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/reload",
+      "method": "POST",
+      "handler": "console_account_reload",
+      "file": "src/apihub/console/routes.py",
+      "line": 1578,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/reserve",
+      "method": "POST",
+      "handler": "console_account_reserve",
+      "file": "src/apihub/console/routes.py",
+      "line": 896,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "account_id",
+        "reserve_credits_override"
+      ]
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/scan",
+      "method": "GET",
+      "handler": "console_account_scan",
+      "file": "src/apihub/console/routes.py",
+      "line": 1522,
+      "tier": "T0",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/scan/import",
+      "method": "POST",
+      "handler": "console_account_scan_import",
+      "file": "src/apihub/console/routes.py",
+      "line": 1539,
+      "tier": "T0",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/test",
+      "method": "POST",
+      "handler": "console_account_test",
+      "file": "src/apihub/console/routes.py",
+      "line": 969,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "account_id",
+        "model"
+      ]
+    },
+    {
+      "path": "/api/console/accounts/{provider_id}/trash",
+      "method": "POST",
+      "handler": "console_account_trash",
+      "file": "src/apihub/console/routes.py",
+      "line": 1061,
+      "tier": "T1",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "account_id"
+      ]
+    },
+    {
+      "path": "/api/console/catalog/{provider_id}/refresh",
+      "method": "POST",
+      "handler": "console_catalog_refresh",
+      "file": "src/apihub/console/routes.py",
+      "line": 1711,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/checkin/{provider_id}",
+      "method": "GET",
+      "handler": "console_checkin_status",
+      "file": "src/apihub/console/routes.py",
+      "line": 1595,
+      "tier": "T0",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/checkin/{provider_id}/capture",
+      "method": "POST",
+      "handler": "console_checkin_capture",
+      "file": "src/apihub/console/routes.py",
+      "line": 1647,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/checkin/{provider_id}/run",
+      "method": "POST",
+      "handler": "console_checkin_run",
+      "file": "src/apihub/console/routes.py",
+      "line": 1613,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "uid"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/client-config",
+      "method": "GET",
+      "handler": "console_client_config",
+      "file": "src/apihub/console/routes.py",
+      "line": 2149,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/client-config/apply",
+      "method": "POST",
+      "handler": "console_client_config_apply",
+      "file": "src/apihub/console/routes.py",
+      "line": 2212,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "clients",
+        "dry_run",
+        "merge_models",
+        "model",
+        "model_meta",
+        "models"
+      ]
+    },
+    {
+      "path": "/api/console/client-config/rollback",
+      "method": "POST",
+      "handler": "console_client_config_rollback",
+      "file": "src/apihub/console/routes.py",
+      "line": 2283,
+      "tier": "T0",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "backup"
+      ]
+    },
+    {
+      "path": "/api/console/egress",
+      "method": "GET",
+      "handler": "console_egress",
+      "file": "src/apihub/console/routes.py",
+      "line": 2419,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "probe"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/egress/slots",
+      "method": "POST",
+      "handler": "console_egress_slot_save",
+      "file": "src/apihub/console/routes.py",
+      "line": 2546,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "enabled",
+        "id",
+        "keep_proxy",
+        "label",
+        "local_address",
+        "parent",
+        "proxy",
+        "subscription"
+      ]
+    },
+    {
+      "path": "/api/console/egress/slots/{slot_id}",
+      "method": "DELETE",
+      "handler": "console_egress_slot_delete",
+      "file": "src/apihub/console/routes.py",
+      "line": 2637,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/ext/providers",
+      "method": "GET",
+      "handler": "console_ext_providers",
+      "file": "src/apihub/console/routes.py",
+      "line": 3016,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/ext/providers",
+      "method": "POST",
+      "handler": "console_ext_provider_save",
+      "file": "src/apihub/console/routes.py",
+      "line": 3265,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "api_key",
+        "base_url",
+        "enabled",
+        "id",
+        "max_rpm",
+        "models",
+        "platform",
+        "protocol",
+        "realm",
+        "timeout_seconds"
+      ]
+    },
+    {
+      "path": "/api/console/ext/providers/discover",
+      "method": "POST",
+      "handler": "console_ext_provider_discover",
+      "file": "src/apihub/console/routes.py",
+      "line": 4530,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "api_key",
+        "base_url",
+        "id",
+        "protocol",
+        "proxy"
+      ]
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}",
+      "method": "DELETE",
+      "handler": "console_ext_provider_delete",
+      "file": "src/apihub/console/routes.py",
+      "line": 3420,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/credential",
+      "method": "GET",
+      "handler": "console_ext_credential",
+      "file": "src/apihub/console/routes.py",
+      "line": 3746,
+      "tier": "T0",
+      "auth": "loopback",
+      "query": [
+        "key_index"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/credential/renew",
+      "method": "POST",
+      "handler": "console_ext_credential_renew_start",
+      "file": "src/apihub/console/routes.py",
+      "line": 3774,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/credential/renew/{session_id}",
+      "method": "GET",
+      "handler": "console_ext_credential_renew_poll",
+      "file": "src/apihub/console/routes.py",
+      "line": 3815,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/credential/renew/{session_id}/cancel",
+      "method": "POST",
+      "handler": "console_ext_credential_renew_cancel",
+      "file": "src/apihub/console/routes.py",
+      "line": 3932,
+      "tier": "T0",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/enabled",
+      "method": "POST",
+      "handler": "console_ext_provider_enabled",
+      "file": "src/apihub/console/routes.py",
+      "line": 3499,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "enabled"
+      ]
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/keys",
+      "method": "POST",
+      "handler": "console_ext_key_configure",
+      "file": "src/apihub/console/routes.py",
+      "line": 4214,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "egress_id",
+        "enabled",
+        "index",
+        "rpm"
+      ]
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/keys/add",
+      "method": "POST",
+      "handler": "console_ext_key_add",
+      "file": "src/apihub/console/routes.py",
+      "line": 4028,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "api_key",
+        "keys"
+      ]
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/keys/{index}",
+      "method": "DELETE",
+      "handler": "console_ext_key_delete",
+      "file": "src/apihub/console/routes.py",
+      "line": 3559,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/models",
+      "method": "POST",
+      "handler": "console_ext_model_upsert",
+      "file": "src/apihub/console/routes.py",
+      "line": 4098,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "can_disable_thinking",
+        "context_window",
+        "default_reasoning_effort",
+        "id",
+        "input_modalities",
+        "max_output_tokens",
+        "name",
+        "previous",
+        "reasoning_efforts",
+        "supports_reasoning",
+        "supports_tools"
+      ]
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/models/{model}",
+      "method": "DELETE",
+      "handler": "console_ext_model_delete",
+      "file": "src/apihub/console/routes.py",
+      "line": 3967,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/session",
+      "method": "GET",
+      "handler": "console_ext_session_status",
+      "file": "src/apihub/console/routes.py",
+      "line": 3681,
+      "tier": "T0",
+      "auth": "loopback",
+      "query": [
+        "key_index"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/session",
+      "method": "POST",
+      "handler": "console_ext_session_save",
+      "file": "src/apihub/console/routes.py",
+      "line": 3628,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "key_index",
+        "refresh_token",
+        "token"
+      ]
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/session/verify",
+      "method": "POST",
+      "handler": "console_ext_session_verify",
+      "file": "src/apihub/console/routes.py",
+      "line": 3698,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "key_index"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/ext/providers/{provider_id}/test",
+      "method": "POST",
+      "handler": "console_ext_key_test",
+      "file": "src/apihub/console/routes.py",
+      "line": 4290,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "index",
+        "model"
+      ]
+    },
+    {
+      "path": "/api/console/injection",
+      "method": "GET",
+      "handler": "console_injection",
+      "file": "src/apihub/console/routes.py",
+      "line": 4752,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/injection/delete",
+      "method": "POST",
+      "handler": "console_injection_delete",
+      "file": "src/apihub/console/routes.py",
+      "line": 4826,
+      "tier": "T0",
+      "auth": "loopback",
+      "query": [
+        "block_id"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/injection/preview",
+      "method": "POST",
+      "handler": "console_injection_preview",
+      "file": "src/apihub/console/routes.py",
+      "line": 4775,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "blocks",
+        "client_sample",
+        "key_id",
+        "platform"
+      ]
+    },
+    {
+      "path": "/api/console/injection/save",
+      "method": "POST",
+      "handler": "console_injection_save",
+      "file": "src/apihub/console/routes.py",
+      "line": 4800,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "blocks"
+      ]
+    },
+    {
+      "path": "/api/console/keys",
+      "method": "POST",
+      "handler": "console_key_create",
+      "file": "src/apihub/console/routes.py",
+      "line": 2301,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "label"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/keys/{key_id}",
+      "method": "DELETE",
+      "handler": "console_key_revoke",
+      "file": "src/apihub/console/routes.py",
+      "line": 2312,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/logs",
+      "method": "GET",
+      "handler": "console_logs",
+      "file": "src/apihub/console/routes.py",
+      "line": 2323,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "level",
+        "limit"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/memory",
+      "method": "GET",
+      "handler": "console_memory_state",
+      "file": "src/apihub/console/routes.py",
+      "line": 4855,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "platform"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/memory/archive",
+      "method": "POST",
+      "handler": "console_memory_archive",
+      "file": "src/apihub/console/routes.py",
+      "line": 4964,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "platform",
+        "target"
+      ]
+    },
+    {
+      "path": "/api/console/memory/write",
+      "method": "POST",
+      "handler": "console_memory_write",
+      "file": "src/apihub/console/routes.py",
+      "line": 5016,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "mode",
+        "platform",
+        "text",
+        "uid"
+      ]
+    },
+    {
+      "path": "/api/console/metrics",
+      "method": "GET",
+      "handler": "console_metrics",
+      "file": "src/apihub/console/routes.py",
+      "line": 485,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "window"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/overview",
+      "method": "GET",
+      "handler": "console_overview",
+      "file": "src/apihub/console/routes.py",
+      "line": 102,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "force",
+        "platform",
+        "quota"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/platforms/{platform}/enabled",
+      "method": "POST",
+      "handler": "console_platform_enabled",
+      "file": "src/apihub/console/routes.py",
+      "line": 1839,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "enabled"
+      ]
+    },
+    {
+      "path": "/api/console/providers/{provider_id}/quota/refresh",
+      "method": "POST",
+      "handler": "refresh_provider_quota",
+      "file": "src/apihub/console/routes.py",
+      "line": 232,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/requests",
+      "method": "GET",
+      "handler": "console_requests",
+      "file": "src/apihub/console/routes.py",
+      "line": 2368,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "limit"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/settings",
+      "method": "GET",
+      "handler": "console_settings",
+      "file": "src/apihub/console/routes.py",
+      "line": 1771,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/settings/limits",
+      "method": "POST",
+      "handler": "console_limits_update",
+      "file": "src/apihub/console/routes.py",
+      "line": 2017,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": [
+        "credits_refresh_hours",
+        "limits"
+      ]
+    },
+    {
+      "path": "/api/console/settings/runtime",
+      "method": "POST",
+      "handler": "console_runtime_update",
+      "file": "src/apihub/console/routes.py",
+      "line": 1937,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "agent_rules_enabled",
+        "agent_rules_platforms",
+        "context_compress_enabled",
+        "context_compress_mode",
+        "context_compress_trigger_percent",
+        "daily_activity_enabled",
+        "daily_activity_hour",
+        "daily_activity_model",
+        "image_retain_rounds",
+        "memory_project_root",
+        "memory_prompt_enabled",
+        "memory_prompt_platforms",
+        "memory_system_file",
+        "prompt_mode",
+        "require_stream",
+        "search_prefetch_enabled",
+        "system_prompt",
+        "tool_output_archive_enabled",
+        "tool_output_compress_enabled",
+        "tools_name_case",
+        "workbuddy_test_model"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/tavily",
+      "method": "GET",
+      "handler": "console_tavily",
+      "file": "src/apihub/console/routes.py",
+      "line": 1278,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/tavily/keys",
+      "method": "POST",
+      "handler": "console_tavily_add_key",
+      "file": "src/apihub/console/routes.py",
+      "line": 1368,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    },
+    {
+      "path": "/api/console/tavily/keys",
+      "method": "DELETE",
+      "handler": "console_tavily_remove_key",
+      "file": "src/apihub/console/routes.py",
+      "line": 1407,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "masked"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/api/console/usage",
+      "method": "GET",
+      "handler": "console_usage",
+      "file": "src/apihub/console/routes.py",
+      "line": 2378,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [
+        "range"
+      ],
+      "payload": []
+    },
+    {
+      "path": "/console",
+      "method": "GET",
+      "handler": "console_page",
+      "file": "src/apihub/console/routes.py",
+      "line": 80,
+      "tier": "T2",
+      "auth": "loopback",
+      "query": [],
+      "payload": []
+    }
+  ]
+}

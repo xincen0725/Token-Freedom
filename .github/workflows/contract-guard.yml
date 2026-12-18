@@ -1,0 +1,28 @@
+name: contract-guard
+
+on:
+  push:
+
+jobs:
+  contract-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Contract snapshot drift gate
+        run: python tools/p0/contract/snapshot.py --check
+      - name: Go formatting and vet
+        run: |
+          if [ -f go.mod ]; then
+            FILES=$(gofmt -l .)
+            if [ -n "$FILES" ]; then
+              echo "gofmt needed:"
+              echo "$FILES"
+              exit 1
+            fi
+            go vet ./...
+          else
+            echo "skip: no go.mod yet (P1 pending)"
+          fi

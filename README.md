@@ -45,7 +45,7 @@ Token-Freedom/
     ├── cmd/                   # 服务入口
     ├── internal/              # 核心 Go 包：协议面 / 调度 / 适配器 / 出口
     ├── web/                   # 控制台前端（Vite + TypeScript，P3 起）
-    └── fixtures/              # golden 回放样本（脱敏后，按决策决定是否入库）
+    └── fixtures/              # golden 回放样本（真实抓包，仅本地留，不入库）
 ```
 
 > `_internal/`（逆向档案、抓包、客户端提取物）在旧仓库即全目录不入库，公开仓库
