@@ -12,6 +12,10 @@ data/
 # reverse engineering archives: never enter a public repo
 _internal/
 
+# golden replay fixtures: real captured traffic, may carry tokens/IP/fingerprints.
+# Kept locally for differential testing; nothing captured enters this repo.
+fixtures/
+
 # build artifacts
 /dist/
 /bin/
