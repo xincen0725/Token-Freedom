@@ -8,21 +8,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-go@v5
         with:
-          python-version: "3.12"
+          go-version: "1.27.x"
       - name: Contract snapshot drift gate
-        run: python tools/p0/contract/snapshot.py --check
+        run: go run ./tools/p0/contract --check
+      - name: Tool builds (smoke, no state changes)
+        run: |
+          go build ./tools/p0/ensuretools ./tools/p1/probemock
+          go vet ./tools/...
       - name: Go formatting and vet
         run: |
-          if [ -f go.mod ]; then
-            FILES=$(gofmt -l .)
-            if [ -n "$FILES" ]; then
-              echo "gofmt needed:"
-              echo "$FILES"
-              exit 1
-            fi
-            go vet ./...
-          else
-            echo "skip: no go.mod yet (P1 pending)"
+          FILES=$(gofmt -l .)
+          if [ -n "$FILES" ]; then
+            echo "gofmt needed:"
+            echo "$FILES"
+            exit 1
           fi
+          go vet ./...

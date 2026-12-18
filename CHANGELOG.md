@@ -3,6 +3,15 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-19 —— 语言面收口：工具全部 Go 化
+
+- 三个工具脚本由 Python 重写为 Go（零第三方依赖、行为一致）：
+  `tools/p0/contract`（契约快照门禁：`--check` 漂移红 / `--write` 重渲染 / `--verify-sanity` 不变量）、
+  `tools/p0/ensuretools`（Go 工具链自检）、`tools/p1/probemock`（旧网关 Mock 开关连通探测）。
+- 契约快照重新生成（写发工具头部与行尾规范化）；CI 由 Python 运行切换为 Go 运行，
+  Go 版本固定 `1.27.x`。
+- 仓库语言面确认：核心服务与全部工具均为 Go。
+
 ## 2026-12-19 —— P1 Go 工程骨架
 
 - 引入 `go.mod`：Go 1.27，module `github.com/xincen0725/token-freedom`，零第三方依赖。
