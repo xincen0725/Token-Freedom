@@ -1,0 +1,9 @@
+# 本文件为示例配置（规划态）。当前版本（P1 骨架）启动参数以环境变量
+# TF_PORT / TF_MODELS_DIR 为准；config.toml 的文件解析在后续阶段接入。
+
+# 监听端口；环境变量 TF_PORT 可覆盖（旧网关占用 8800，本工程默认 8890）
+port = 8890
+
+# /v1/models 静态目录回放根目录（相对仓库根）；环境变量 TF_MODELS_DIR 可覆盖。
+# 目录下每个 *.json 文件视作一个模型条目；目录不存在时 /v1/models 返回 200 + 空数组。
+models_dir = "fixtures/catalog"
