@@ -1,0 +1,28 @@
+# runtime secrets & data
+config.toml
+*.toml
+!config.example.toml
+data/
+*.key
+*.pem
+.env
+.env.*
+!.env.example
+
+# reverse engineering archives: never enter a public repo
+_internal/
+
+# build artifacts
+/dist/
+/bin/
+*.exe
+*.test
+node_modules/
+web/dist/
+*.log
+
+# os / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
