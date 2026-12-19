@@ -156,9 +156,18 @@ type EventError struct {
 }
 
 type Usage struct {
-	InputTokens        int
-	OutputTokens       int
-	ReasoningTokens    int
+	InputTokens  int
+	OutputTokens int
+	// CachedTokens is the read side of the cache traffic only (the cached
+	// numerator for the console's cache-hit rate; a write is not a hit).
+	CachedTokens int
+	// CacheWriteTokens is the write side, reported separately because a write
+	// is not a hit.
+	CacheWriteTokens int
+	ReasoningTokens  int
+	// UsageCluster is the upstream's own price-band label, legacy
+	// Usage.usage_cluster (kept verbatim when the upstream names one).
+	UsageCluster       string
 	Credits            *float64
 	CreditUnit         string
 	ContextUsedPercent *float64
