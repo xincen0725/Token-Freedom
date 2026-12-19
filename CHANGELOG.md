@@ -3,6 +3,14 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-19 —— P2 核心链路第五模块（订阅与转换器桥）
+
+- 新增 `internal/core/subscription`：订阅行解析（URL/base64/分享链接/直连），
+  Clash/Mihomo YAML 读取，不可直拨节点报告为「需本地转换器」。
+- 新增 `internal/core/bridge`：把需转换的订阅节点转成单端口 fallback 组配置——
+  分享链接/Clash 行转换、节点命名去重、prefer/include/native_only 过滤、
+  mihomo 配置渲染、每槽控制器密钥。行为比对旧网关逐字段一致。
+
 ## 2026-12-19 —— P2 核心链路第四模块（出口隔离）
 
 - 新增 `internal/core/egress`：按账号出口隔离——插槽校验/凭证脱敏/
