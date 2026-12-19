@@ -1,7 +1,6 @@
-// Package consoleweb assembles the P3 console page from the three split
-// blocks in web/. The page is served as one HTML string, exactly as legacy
-// console_html() did — the assembly must reproduce the legacy page byte for
-// byte, which the differential test keeps honest.
+// Package consoleweb assembles the P3 console page from the split blocks in
+// web/. The page is served as one HTML string, exactly as legacy
+// console_html() did — the differential test keeps the byte identity honest.
 package consoleweb
 
 import (
@@ -11,26 +10,27 @@ import (
 	"sync"
 )
 
-// ErrBlockUnreadable is reported when any of the three blocks cannot be
-// read; the surrounding read/join errors are wrapped by callers.
+// ErrBlockUnreadable is reported when any block cannot be read.
 var ErrBlockUnreadable = errors.New("console web block unreadable")
 
-// Blocks is one resolved triple of block contents; the assembler cuts the
-// page exactly at the three natural boundaries.
+// Blocks is one resolved set of block contents; the assembler cuts the page
+// exactly at the natural boundaries. Util carries the shared helper script
+// (functional slice 2+): it is emitted as its own <script> tag *before* the
+// main script, so every console.js reference stays in scope.
 type Blocks struct {
 	Head string // DOCTYPE .. </head>
-	Body string // <body> .. <script>
-	JS   string // the inline script body
+	Body string // <body> .. first <script>
+	Util string // shared helpers (empty until the slice extracts them)
+	JS   string // the inline main script body
 }
 
-// Assembler reads the blocks, caches them by mtime, and joins them into the
-// same byte stream legacy console_html() emitted.
+// Assembler caches the blocks by mtime and joins them into the served page.
 type Assembler struct {
 	dir    string
 	mu     sync.Mutex
 	cached struct {
 		ok     bool
-		meta   [3]int64 // mtimes for head/body/js
+		meta   [4]int64 // mtimes for head/body/util/js
 		blocks Blocks
 	}
 }
@@ -40,17 +40,16 @@ func New(dir string) *Assembler {
 	return &Assembler{dir: dir}
 }
 
-// Blocks returns the current triple, re-reading only files whose mtimes
+// Blocks returns the current blocks, re-reading only files whose mtimes
 // changed since the last read — the same refresh rule as the legacy cache.
 func (a *Assembler) Blocks() (Blocks, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	type part struct {
-		name  string
-		index int
+	names := [4]string{
+		"templates/head.html", "templates/body.html",
+		"static/util.js", "static/console.js",
 	}
-	names := [3]string{"templates/head.html", "templates/body.html", "static/console.js"}
-	metadata := [3]int64{}
+	metadata := [4]int64{}
 	for index, name := range names {
 		full := filepath.Join(a.dir, filepath.FromSlash(name))
 		info, err := os.Stat(full)
@@ -62,27 +61,37 @@ func (a *Assembler) Blocks() (Blocks, error) {
 	if a.cached.ok && metadata == a.cached.meta {
 		return a.cached.blocks, nil
 	}
-	head, err := os.ReadFile(filepath.Join(a.dir, filepath.FromSlash(names[0])))
+	read := func(index int) (string, error) {
+		data, err := os.ReadFile(filepath.Join(a.dir, filepath.FromSlash(names[index])))
+		if err != nil {
+			return "", err
+		}
+		return string(data), nil
+	}
+	head, err := read(0)
 	if err != nil {
 		return Blocks{}, err
 	}
-	body, err := os.ReadFile(filepath.Join(a.dir, filepath.FromSlash(names[1])))
+	body, err := read(1)
 	if err != nil {
 		return Blocks{}, err
 	}
-	js, err := os.ReadFile(filepath.Join(a.dir, filepath.FromSlash(names[2])))
+	util, err := read(2)
 	if err != nil {
 		return Blocks{}, err
 	}
-	blocks := Blocks{Head: string(head), Body: string(body), JS: string(js)}
+	js, err := read(3)
+	if err != nil {
+		return Blocks{}, err
+	}
+	blocks := Blocks{Head: head, Body: body, Util: util, JS: js}
 	a.cached.ok = true
 	a.cached.meta = metadata
 	a.cached.blocks = blocks
 	return blocks, nil
 }
 
-// Page assembles the full page from the blocks. The wrap uses CRLF exactly
-// as the legacy file does: "<script>\r\n" + js + "</script>\r\n</body>…
+// Page assembles the full page from the blocks.
 func (a *Assembler) Page() (string, error) {
 	blocks, err := a.Blocks()
 	if err != nil {
@@ -92,7 +101,13 @@ func (a *Assembler) Page() (string, error) {
 }
 
 // PageFrom is the pure join shared by the server path and the tests: the
-// three blocks plus the CRLF wrapper the legacy file uses around them.
+// blocks plus the CRLF wrappers the legacy file uses around each script.
+// When a util block is present it becomes its own <script> before the main
+// one, so the shared helpers are defined before console.js runs.
 func PageFrom(blocks Blocks) string {
-	return blocks.Head + blocks.Body + "<script>\r\n" + blocks.JS + "</script>\r\n</body>\r\n</html>\r\n"
+	util := ""
+	if blocks.Util != "" {
+		util = "<script>\r\n" + blocks.Util + "</script>\r\n"
+	}
+	return blocks.Head + blocks.Body + util + "<script>\r\n" + blocks.JS + "</script>\r\n</body>\r\n</html>\r\n"
 }

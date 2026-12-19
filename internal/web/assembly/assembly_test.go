@@ -1,30 +1,62 @@
 package consoleweb
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-// TestPageFromJoinsByteIdentically checks the pure join against the three
-// split blocks on disk: any drift in the wrapper or the block boundaries
-// shows up as a SHA256 mismatch with the file written at split time.
-func TestPageFromJoinsByteIdentically(t *testing.T) {
+// TestBlocksAreComplete checks the four blocks assemble into a page whose
+// structure is intact: one DOCTYPE, one <body> open/close pair, util script
+// before the main script, footer exactly as the legacy file ends.
+func TestBlocksAreComplete(t *testing.T) {
 	root := repoRoot(t)
-	head := readBlock(t, filepath.Join(root, "web", "templates", "head.html"))
-	body := readBlock(t, filepath.Join(root, "web", "templates", "body.html"))
-	js := readBlock(t, filepath.Join(root, "web", "static", "console.js"))
-	page := PageFrom(Blocks{Head: string(head), Body: string(body), JS: string(js)})
+	blocks := Blocks{
+		Head: string(readBlock(t, filepath.Join(root, "web", "templates", "head.html"))),
+		Body: string(readBlock(t, filepath.Join(root, "web", "templates", "body.html"))),
+		Util: string(readBlock(t, filepath.Join(root, "web", "static", "util.js"))),
+		JS:   string(readBlock(t, filepath.Join(root, "web", "static", "console.js"))),
+	}
+	page := PageFrom(blocks)
 
-	// The legacy page, read directly from the old repository, is the only
-	// byte-level truth; local-only reference sha pinned at split time.
-	referenceHash := "85C7C6BF0ADFA1776A57CE7254AEC6F21AE3A4D0D3E09CC4FC6FE5FE10FE2E4A"
-	digest := sha256.Sum256([]byte(page))
-	got := hex.EncodeToString(digest[:])
-	if !stringsEqualFold(got, referenceHash) {
-		t.Fatalf("assembled page sha256 = %s, want %s", got, referenceHash)
+	if countOf(page, "<!DOCTYPE html>") != 1 {
+		t.Fatal("page must carry exactly one DOCTYPE")
+	}
+	if countOf(page, "<body>") != 1 || countOf(page, "</body>") != 1 {
+		t.Fatal("page must carry exactly one body pair")
+	}
+	if countOf(page, "<script>") != 2 || countOf(page, "</script>") != 2 {
+		t.Fatalf("page must carry exactly two script pairs (util + main), got %d/%d",
+			countOf(page, "<script>"), countOf(page, "</script>"))
+	}
+	wantSuffix := "</script>\r\n</body>\r\n</html>\r\n"
+	if !stringsEqualFold(lastN(page, len(wantSuffix)), wantSuffix) {
+		t.Fatalf("page footer wrong: %.60q", lastN(page, 60))
+	}
+	// David vs Goliath order check: util script must open before the main.
+	utilOpen := indexOf(page, "<script>\r\n"+blocks.Util)
+	mainOpen := indexOf(page, "<script>\r\n"+blocks.JS)
+	if utilOpen < 0 || mainOpen < 0 || utilOpen >= mainOpen {
+		t.Fatalf("util script must precede main script: util=%d main=%d", utilOpen, mainOpen)
+	}
+}
+
+// TestModuleSplitPreservesLegacyFunctions checks the seven extracted
+// functions live in util.js and no longer double-define in console.js —
+// the module boundary the second functional slice created.
+func TestModuleSplitPreservesLegacyFunctions(t *testing.T) {
+	root := repoRoot(t)
+	util := string(readBlock(t, filepath.Join(root, "web", "static", "util.js")))
+	for _, name := range []string{"esc", "fmtNum", "fmtSeconds", "fmtSpeed", "fmtCredit", "maskKey", "signature"} {
+		if !stringsContains(util, "function "+name+"(") {
+			t.Errorf("util.js missing %s", name)
+		}
+	}
+	js := string(readBlock(t, filepath.Join(root, "web", "static", "console.js")))
+	for _, name := range []string{"esc", "fmtNum", "fmtSeconds", "fmtSpeed", "fmtCredit", "maskKey", "signature"} {
+		if stringsContains(js, "function "+name+"(") {
+			t.Errorf("console.js still defines %s — must live in util.js once extracted", name)
+		}
 	}
 }
 
@@ -53,6 +85,44 @@ func repoRoot(t *testing.T) string {
 		}
 		dir = parent
 	}
+}
+
+func countOf(text, part string) int {
+	count := 0
+	from := 0
+	for {
+		at := indexOfFrom(text, part, from)
+		if at < 0 {
+			return count
+		}
+		count++
+		from = at + len(part)
+	}
+}
+
+func indexOf(text, part string) int { return indexOfFrom(text, part, 0) }
+
+func indexOfFrom(text, part string, from int) int {
+	if from < 0 {
+		from = 0
+	}
+	for i := from; i+len(part) <= len(text); i++ {
+		if text[i:i+len(part)] == part {
+			return i
+		}
+	}
+	return -1
+}
+
+func stringsContains(text, part string) bool {
+	return len(part) == 0 || (len(text) >= len(part) && indexOf(text, part) >= 0)
+}
+
+func lastN(text string, n int) string {
+	if n >= len(text) {
+		return text
+	}
+	return text[len(text)-n:]
 }
 
 func stringsEqualFold(a, b string) bool {

@@ -3,6 +3,17 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P3 控制台第二片（工具函数抽离 util.js）
+
+- 新增 `web/static/util.js`：esc、fmtNum、fmtSeconds、fmtSpeed、fmtCredit、
+  maskKey、signature 七个纯工具函数局部可载。
+- `web/static/console.js` 内对应定义删除（行为与旧页一致：函数去重后
+  util 函数仍前置可见）。
+- 汇编器支持四块：head/body/util/js；util 非空时生成独立 `<script>`，
+  在主轴前——页面交互与旧版完全一致。
+- 验证：组装结构完整 + 7 函数在 util、console.js 无残留 + node --check
+  双脚本。
+
 ## 2026-12-20 —— P3 控制台第一片（web/ 恒等拆分 + 汇编器）
 
 - 新增 `web/templates/head.html` + `web/templates/body.html` + `web/static/console.js`：

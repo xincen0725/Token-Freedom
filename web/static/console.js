@@ -42,12 +42,6 @@ async function loadEgress(probe) {
   }
 }
 
-function esc(value) {
-  return String(value == null ? "" : value)
-    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
 const REALM_LABELS = { intl: "国际版", cn: "国内版", unknown: "未标注" };
 
 const PLATFORM_LABELS = {
@@ -661,23 +655,6 @@ async function setLimit(kind, value) {
   renderBody();
 }
 
-function fmtNum(value) {
-  return value == null ? "-" : Number(value).toLocaleString("en-US");
-}
-
-function fmtSeconds(ms) {
-  return ms == null ? "-" : (Number(ms) / 1000).toFixed(2) + " s";
-}
-
-function fmtSpeed(completion, ms) {
-  if (!ms || ms <= 0 || completion == null) return "-";
-  return (Number(completion) / (Number(ms) / 1000)).toFixed(1) + " tok/s";
-}
-
-function fmtCredit(value) {
-  return value == null ? "-" : Number(value).toFixed(2);
-}
-
 async function loadRequests(soft = false) {
   const card = document.getElementById("requests-card");
   if (!card) return;
@@ -779,12 +756,6 @@ function resultLabel(r) {
   const extra = r.extra || {};
   const code = r.error_class || extra.error_class || "";
   return RESULT_LABELS[code] || (code ? code : "失败");
-}
-
-function maskKey(value) {
-  const text = String(value || "");
-  if (!text) return "-";
-  return text.length <= 10 ? text : text.slice(0, 4) + "…" + text.slice(-4);
 }
 
 let REQUEST_PAYLOAD = "";
@@ -7643,10 +7614,6 @@ async function accountAction(button) {
     button.disabled = false;
     button.textContent = original;
   }
-}
-
-function signature(value) {
-  try { return JSON.stringify(value); } catch (error) { return String(Date.now()); }
 }
 
 // Epoch seconds (sometimes milliseconds, depending on the platform) to a local
