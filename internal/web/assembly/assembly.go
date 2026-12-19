@@ -14,13 +14,15 @@ import (
 var ErrBlockUnreadable = errors.New("console web block unreadable")
 
 // Blocks is one resolved set of block contents; the assembler cuts the page
-// exactly at the natural boundaries. Util carries the shared helper script
-// (functional slice 2+): it is emitted as its own <script> tag *before* the
-// main script, so every console.js reference stays in scope.
+// exactly at the natural boundaries. Util and API carry the shared helper
+// and data-facing scripts (functional slices 2 and 3): each is emitted as
+// its own <script> tag *before* the main script, so every main-script
+// reference stays in scope and the browser behaviour matches a single file.
 type Blocks struct {
 	Head string // DOCTYPE .. </head>
 	Body string // <body> .. first <script>
-	Util string // shared helpers (empty until the slice extracts them)
+	Util string // shared helpers (slice 2)
+	API  string // data-facing load functions (slice 3)
 	JS   string // the inline main script body
 }
 
@@ -30,7 +32,7 @@ type Assembler struct {
 	mu     sync.Mutex
 	cached struct {
 		ok     bool
-		meta   [4]int64 // mtimes for head/body/util/js
+		meta   [5]int64 // mtimes for head/body/util/api/js
 		blocks Blocks
 	}
 }
@@ -45,11 +47,11 @@ func New(dir string) *Assembler {
 func (a *Assembler) Blocks() (Blocks, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	names := [4]string{
+	names := [5]string{
 		"templates/head.html", "templates/body.html",
-		"static/util.js", "static/console.js",
+		"static/util.js", "static/api.js", "static/console.js",
 	}
-	metadata := [4]int64{}
+	metadata := [5]int64{}
 	for index, name := range names {
 		full := filepath.Join(a.dir, filepath.FromSlash(name))
 		info, err := os.Stat(full)
@@ -68,23 +70,15 @@ func (a *Assembler) Blocks() (Blocks, error) {
 		}
 		return string(data), nil
 	}
-	head, err := read(0)
-	if err != nil {
-		return Blocks{}, err
+	values := [5]string{}
+	for index := range values {
+		value, err := read(index)
+		if err != nil {
+			return Blocks{}, err
+		}
+		values[index] = value
 	}
-	body, err := read(1)
-	if err != nil {
-		return Blocks{}, err
-	}
-	util, err := read(2)
-	if err != nil {
-		return Blocks{}, err
-	}
-	js, err := read(3)
-	if err != nil {
-		return Blocks{}, err
-	}
-	blocks := Blocks{Head: head, Body: body, Util: util, JS: js}
+	blocks := Blocks{Head: values[0], Body: values[1], Util: values[2], API: values[3], JS: values[4]}
 	a.cached.ok = true
 	a.cached.meta = metadata
 	a.cached.blocks = blocks
@@ -102,12 +96,14 @@ func (a *Assembler) Page() (string, error) {
 
 // PageFrom is the pure join shared by the server path and the tests: the
 // blocks plus the CRLF wrappers the legacy file uses around each script.
-// When a util block is present it becomes its own <script> before the main
-// one, so the shared helpers are defined before console.js runs.
+// Util and API become their own <script> tags *before* the main one.
 func PageFrom(blocks Blocks) string {
-	util := ""
+	prefix := ""
 	if blocks.Util != "" {
-		util = "<script>\r\n" + blocks.Util + "</script>\r\n"
+		prefix += "<script>\r\n" + blocks.Util + "</script>\r\n"
 	}
-	return blocks.Head + blocks.Body + util + "<script>\r\n" + blocks.JS + "</script>\r\n</body>\r\n</html>\r\n"
+	if blocks.API != "" {
+		prefix += "<script>\r\n" + blocks.API + "</script>\r\n"
+	}
+	return blocks.Head + blocks.Body + prefix + "<script>\r\n" + blocks.JS + "</script>\r\n</body>\r\n</html>\r\n"
 }

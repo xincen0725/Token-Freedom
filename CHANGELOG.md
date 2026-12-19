@@ -3,6 +3,16 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P3 控制台第三片（数据面 api.js 抽出）
+
+- 新增 `web/static/api.js`：13 个数据面函数（loadMetrics/loadEgress/
+  loadTavily/loadLogs/loadRequests/loadActivity/loadUsage/
+  ensureUsageAccounts/loadSettings/loadMemoryState/loadInjection/
+  loadAgents/loadExternal）纯移动入档，字节守恒自检。
+- `web/static/console.js` 对应 13 定义删除。
+- 汇编器五块：util → api → main 三 script 顺序，作用域不变。
+- 运行时冒烟：存根 eval 验证 fetch 与 load() 真实跨脚本调用。
+
 ## 2026-12-20 —— P3 控制台第二片（工具函数抽离 util.js）
 
 - 新增 `web/static/util.js`：esc、fmtNum、fmtSeconds、fmtSpeed、fmtCredit、
