@@ -3,6 +3,23 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-19 —— P2 核心链路第七模块（sidecar 转发客户端与压缩/修复/事件纯函数面）
+
+- 新增 `internal/sidecar`：OpenAI 兼容 sidecar 转发客户端——规范请求转
+  chat/completions 正文（工具/参数字段全量、推理档按路由声明拼写、历史工具
+  调用配对修复）、chunk 翻译成规范事件、SSE 翻译、单请求密钥轮换
+  （短 Retry-After 同钥等待、无头 429 轮换、401/403/429 判定、quota 停车、
+  冷却池拒绝携带上游原话）、健康探测（外部路由免探测）、非流式总结调用、
+  运行时开关（工具名大小写/历史压缩 truncate 模式）应用。
+- 新增 `internal/core/workshop`：工具调用配对修复（孤儿结果丢弃、缺失结果
+  占位、重复调用号去重、非法工具名替换）、DeepSeek 推理回填、空文本部件守卫。
+- 新增 `internal/core/ctxtrim`：mode-A 历史压缩纯函数面（按发布比例估 token、
+  逐消息截断加标记、预算收紧循环、保护角色/指令载体/近窗口）。
+- 新增 `internal/core/events`：chunk 用量映射、SSE 上游报文提取、HumanWait
+  人性化冷却文案、URL 拼接、报文体重置时间戳、池拒绝文案。
+- 新增 `internal/core/events`，已包含「真转发」端到端验证：本地 httptest
+  上游 + 生产 `HTTPTransport` 完整链路（英文正文契约不变）。
+
 ## 2026-12-19 —— P2 核心链路第六模块第三批（共享流帧与桥进程管理）
 
 - 新增 `internal/core/stream`：AWS eventstream 二进制帧解析 + SSE 记录解析，
