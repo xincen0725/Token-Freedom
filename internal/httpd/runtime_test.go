@@ -4,12 +4,32 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
+	"github.com/xincen0725/token-freedom/internal/web/assembly"
 )
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("go.mod not found")
+		}
+		dir = parent
+	}
+}
 
 func newSettingsServer(t *testing.T) (*Server, *runtimesettings.Settings) {
 	t.Helper()
@@ -118,6 +138,78 @@ func TestRuntimeGuardRejectsNonLoopback(t *testing.T) {
 func TestRuntimeUninitialisedIs503(t *testing.T) {
 	srv := &Server{Config: Config{ModelsDir: ""}}
 	req := httptest.NewRequest("GET", "/api/console/settings/runtime", nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	recorder := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", recorder.Code)
+	}
+}
+
+// -- /console ---------------------------------------------------------------
+
+func consoleServer(t *testing.T, webDir string) *Server {
+	t.Helper()
+	return &Server{
+		Config: Config{
+			ModelsDir: filepath.Join(t.TempDir(), "catalog"),
+			WebDir:    webDir,
+		},
+		Console: consoleweb.New(webDir),
+	}
+}
+
+func TestConsoleRouteIsLoopbackOnly(t *testing.T) {
+	root := repoRoot(t)
+	srv := consoleServer(t, filepath.Join(root, "web"))
+	req := httptest.NewRequest("GET", "/console", nil)
+	req.RemoteAddr = "203.0.113.9:42"
+	recorder := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", recorder.Code)
+	}
+}
+
+func TestConsoleRouteServesTheAssembledPage(t *testing.T) {
+	root := repoRoot(t)
+	srv := consoleServer(t, filepath.Join(root, "web"))
+	req := httptest.NewRequest("GET", "/console", nil)
+	req.RemoteAddr = "127.0.0.1:7777"
+	recorder := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	page := recorder.Body.String()
+	if !strings.HasPrefix(page, "<!DOCTYPE html>") {
+		t.Fatalf("page does not start with DOCTYPE: %.60q", page)
+	}
+	if !strings.Contains(page, "<title>APIHUB 控制台</title>") {
+		t.Fatal("title missing")
+	}
+	if !strings.Contains(page, "renderSidebar()") {
+		t.Fatal("script content missing")
+	}
+	if !strings.HasSuffix(page, "</html>\r\n") {
+		t.Fatal("page does not end with the legacy CRLF footer")
+	}
+	// The route must serve exactly the assembled page: byte length is the
+	// cheapest whole-page check, and the differential test owns SHA256.
+	want, err := srv.Console.Page()
+	if err != nil {
+		t.Fatalf("assembler page: %v", err)
+	}
+	if len(page) != len(want) || page != want {
+		t.Fatalf("served page differs from assembled page: served=%d assembled=%d", len(page), len(want))
+	}
+}
+
+func TestConsoleMissingBlocksIs503(t *testing.T) {
+	empty := filepath.Join(t.TempDir(), "none")
+	_ = os.MkdirAll(empty, 0o755)
+	srv := consoleServer(t, empty)
+	req := httptest.NewRequest("GET", "/console", nil)
 	req.RemoteAddr = "127.0.0.1:1"
 	recorder := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recorder, req)

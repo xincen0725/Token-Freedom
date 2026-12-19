@@ -11,6 +11,7 @@ import (
 
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/httpd"
+	"github.com/xincen0725/token-freedom/internal/web/assembly"
 )
 
 func main() {
@@ -23,13 +24,20 @@ func main() {
 		modelsDir = "fixtures/catalog"
 	}
 	settingsFile := os.Getenv("TF_SETTINGS_FILE")
+	webDir := os.Getenv("TF_WEB_DIR")
+	if webDir == "" {
+		webDir = "web"
+	}
 
-	srv := &httpd.Server{Config: httpd.Config{ModelsDir: modelsDir, SettingsFile: settingsFile}}
+	srv := &httpd.Server{Config: httpd.Config{ModelsDir: modelsDir, SettingsFile: settingsFile, WebDir: webDir}}
 	if settingsFile != "" {
 		srv.Settings = runtimesettings.New(settingsFile)
 	}
+	if webDir != "" {
+		srv.Console = consoleweb.New(webDir)
+	}
 	addr := ":" + port
-	log.Printf("apihub listening on %s (models_dir=%s settings=%s)", addr, modelsDir, settingsFile)
+	log.Printf("apihub listening on %s (models_dir=%s settings=%s web=%s)", addr, modelsDir, settingsFile, webDir)
 	if err := http.ListenAndServe(addr, srv.Handler()); err != nil {
 		log.Fatalf("listen %s: %v", addr, err)
 	}

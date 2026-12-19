@@ -3,6 +3,16 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P3 控制台第一片（web/ 恒等拆分 + 汇编器）
+
+- 新增 `web/templates/head.html` + `web/templates/body.html` + `web/static/console.js`：
+  旧 `console.html`（8592 行）按三自然块拆分，字节级恒等。
+- 新增 `internal/web/assembly`：汇编器——块按 (head, body, js) 读入 + CRLF 包装
+  重组，mtime 感知缓存。
+- 新增 `/console` 路由：loopback-only，返回重组页。
+- 验证：分组 SHA256 vs 旧页恒等；`node --check` JS 可执行；单个路由测试
+  （403 守卫 / 页面服务 / 块缺失 503 / 全长相等）。
+
 ## 2026-12-20 —— P2 接线收尾：余额停车 + 运行时开关 + 控制面 API
 
 - 新增 `internal/core/balance`：每日额度最小面——缓存读数的停车长度判定

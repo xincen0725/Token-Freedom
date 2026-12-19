@@ -1,0 +1,78 @@
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">AH</span>
+    <h1>APIHUB 控制台</h1>
+    <span class="sub">统一入口 · 账号、模型与流量</span>
+  </div>
+  <div class="topbar-right">
+    <span class="live-dot" title="轮询运行中"></span>
+    <span>loopback</span>
+  </div>
+</header>
+<main>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <div class="main">
+      <div id="content"><div class="empty">加载中…</div></div>
+    </div>
+  </div>
+</main>
+<div class="mask" id="login-mask">
+  <div class="dialog">
+    <div class="dialog-head"><span id="login-title">添加账号</span>
+      <button onclick="closeLogin()" title="关闭">×</button></div>
+    <div id="login-body"></div>
+  </div>
+</div>
+<div class="mask" id="model-mask">
+  <div class="dialog">
+    <div class="dialog-head"><span id="model-title">选择模型</span>
+      <button onclick="closeModelPicker()" title="关闭">×</button></div>
+    <div id="model-body"></div>
+  </div>
+</div>
+<div class="mask" id="quota-mask">
+  <div class="dialog wide">
+    <div class="dialog-head"><span id="quota-title">积分明细</span>
+      <button onclick="closeQuota()" title="关闭">×</button></div>
+    <div id="quota-body"></div>
+  </div>
+</div>
+<div class="mask" id="activity-mask">
+  <div class="dialog wide">
+    <div class="dialog-head"><span id="activity-title">签到与每日活跃记录</span>
+      <button onclick="closeActivity()" title="关闭">×</button></div>
+    <div id="activity-body"></div>
+  </div>
+</div>
+<div class="mask" id="request-mask">
+  <div class="dialog">
+    <div class="dialog-head"><span id="request-title">请求详情</span>
+      <button onclick="closeRequest()" title="关闭">×</button></div>
+    <div id="request-body"></div>
+  </div>
+</div>
+<div class="mask" id="ext-pick-mask">
+  <div class="dialog">
+    <div class="dialog-head"><span>获取可用模型</span>
+      <button onclick="extPickClose()" title="关闭">×</button></div>
+    <div id="ext-pick-body"></div>
+  </div>
+</div>
+<div class="mask" id="ext-model-mask">
+  <div class="dialog">
+    <div class="dialog-head"><span id="ext-model-title">编辑模型</span>
+      <button onclick="extModelClose()" title="关闭">×</button></div>
+    <div id="ext-model-body"></div>
+  </div>
+</div>
+<div class="mask" id="slot-mask">
+  <div class="dialog wide">
+    <div class="dialog-head"><span id="slot-title">出口槽</span>
+      <button onclick="closeSlot()" title="关闭">×</button></div>
+    <div id="slot-body"></div>
+  </div>
+</div>
+<input type="file" id="account-import-file" accept=".json,application/json"
+  style="display:none" onchange="doImportAccounts(this)">

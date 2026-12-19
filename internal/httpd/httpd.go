@@ -18,6 +18,7 @@ import (
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/modelcatalog"
 	"github.com/xincen0725/token-freedom/internal/protocol"
+	"github.com/xincen0725/token-freedom/internal/web/assembly"
 )
 
 type Config struct {
@@ -25,6 +26,8 @@ type Config struct {
 	// SettingsFile is the runtime-switch document path; empty disables the
 	// settings endpoint (503, mirroring the legacy "not initialised").
 	SettingsFile string
+	// WebDir is the P3 console source root (web/); empty disables /console.
+	WebDir string
 }
 
 // Server assembles the stdlib mux with method-aware route patterns
@@ -34,6 +37,8 @@ type Server struct {
 	// Settings is loaded once at handler construction; the wiring layer
 	// owns the shared instance in the long-running process.
 	Settings *runtimesettings.Settings
+	// Console assembles the P3 page when WebDir is set.
+	Console *consoleweb.Assembler
 }
 
 func (s *Server) Handler() http.Handler {
@@ -43,7 +48,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /debug/echo", s.handleDebugEcho)
 	mux.HandleFunc("POST /api/console/settings/runtime", s.handleRuntimeUpdate)
 	mux.HandleFunc("GET /api/console/settings/runtime", s.handleRuntimeView)
+	if s.Console != nil {
+		mux.HandleFunc("GET /console", s.handleConsole)
+	}
 	return s.withRequestID(s.withAccessLog(mux))
+}
+
+// handleConsole serves the assembled page, loopback-only like the legacy
+// /console route.
+func (s *Server) handleConsole(w http.ResponseWriter, r *http.Request) {
+	if !isLoopback(r) {
+		writeErr(w, http.StatusForbidden, "console is loopback-only", "permission_error", "forbidden")
+		return
+	}
+	page, err := s.Console.Page()
+	if err != nil {
+		log.Printf("console page unavailable: %v", err)
+		writeErr(w, http.StatusServiceUnavailable, "控制台页面不可用", "server_error", "console_page_missing")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(page))
 }
 
 // handleRuntimeView replies with the current switch document, loopback-only.
