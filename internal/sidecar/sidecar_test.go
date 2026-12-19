@@ -654,6 +654,45 @@ func TestTheSummariserRefusesInsteadOfUsingACoolingKey(t *testing.T) {
 	}
 }
 
+func TestSettingsSourceFlipsAreEffectiveNextRequest(t *testing.T) {
+	fake := &fakeTransport{handler: func(method, url string, headers map[string]string, body []byte) (*Response, error) {
+		return &Response{StatusCode: 200, Headers: map[string]string{}, Body: []byte("data: [DONE]\n\n")}, nil
+	}}
+	current := RuntimeSettings{ToolsNameCase: "client"}
+	client := New(testConfig(), []string{"k"}, fake, nil, "")
+	client.SettingsSource = func() RuntimeSettings { return current }
+
+	request := testRequest()
+	request.Tools = []contracts.ToolDefinition{
+		{Function: contracts.FunctionDefinition{Name: "Bash", Parameters: map[string]any{"type": "object"}}},
+	}
+
+	// First: client casing, untouched.
+	body := ToOpenAIBody(request, nil)
+	if lowered := client.ApplySwitches(body, nil, &request, nil); Str(funcName(lowered, 0)) != "Bash" {
+		t.Fatalf("client casing changed: %v", funcName(lowered, 0))
+	}
+
+	// Flip the console switch; the very next request reads it.
+	current.ToolsNameCase = "lower"
+	lowered := client.ApplySwitches(body, nil, &request, nil)
+	if Str(funcName(lowered, 0)) != "bash" {
+		t.Fatalf("flip not effective next request: %v", funcName(lowered, 0))
+	}
+}
+
+func funcName(body map[string]any, index int) any {
+	tools := body["tools"].([]map[string]any)
+	if index >= len(tools) {
+		return nil
+	}
+	function := Obj(tools[index]["function"])
+	if function == nil {
+		return nil
+	}
+	return function["name"]
+}
+
 func TestUpstreamErrorUnwraps(t *testing.T) {
 	inner := errors.New("boom")
 	wrapped := &UpstreamError{Status: 502, Code: "upstream_error", Cause: inner}

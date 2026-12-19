@@ -11,21 +11,29 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"time"
 
+	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/modelcatalog"
 	"github.com/xincen0725/token-freedom/internal/protocol"
 )
 
 type Config struct {
 	ModelsDir string
+	// SettingsFile is the runtime-switch document path; empty disables the
+	// settings endpoint (503, mirroring the legacy "not initialised").
+	SettingsFile string
 }
 
 // Server assembles the stdlib mux with method-aware route patterns
 // (Go 1.22+), then layers request-id and access-log middlewares on top.
 type Server struct {
 	Config Config
+	// Settings is loaded once at handler construction; the wiring layer
+	// owns the shared instance in the long-running process.
+	Settings *runtimesettings.Settings
 }
 
 func (s *Server) Handler() http.Handler {
@@ -33,7 +41,74 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("GET /debug/echo", s.handleDebugEcho)
+	mux.HandleFunc("POST /api/console/settings/runtime", s.handleRuntimeUpdate)
+	mux.HandleFunc("GET /api/console/settings/runtime", s.handleRuntimeView)
 	return s.withRequestID(s.withAccessLog(mux))
+}
+
+// handleRuntimeView replies with the current switch document, loopback-only.
+func (s *Server) handleRuntimeView(w http.ResponseWriter, r *http.Request) {
+	if !isLoopback(r) {
+		writeErr(w, http.StatusForbidden, "console is loopback-only", "permission_error", "forbidden")
+		return
+	}
+	if s.Settings == nil {
+		writeErr(w, http.StatusServiceUnavailable, "运行时设置未初始化", "server_error", "settings_unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	writeJSON(w, map[string]any{
+		"ok":      true,
+		"runtime": s.Settings.View(),
+	})
+}
+
+// handleRuntimeUpdate flips one runtime switch; body/query merged, query
+// wins, unknown keys ignored, effective on the next request. Mirrors the
+// legacy console_runtime_update answer shape.
+func (s *Server) handleRuntimeUpdate(w http.ResponseWriter, r *http.Request) {
+	if !isLoopback(r) {
+		writeErr(w, http.StatusForbidden, "console is loopback-only", "permission_error", "forbidden")
+		return
+	}
+	if s.Settings == nil {
+		writeErr(w, http.StatusServiceUnavailable, "运行时设置未初始化", "server_error", "settings_unavailable")
+		return
+	}
+	payload := map[string]any{}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&payload)
+	}
+	query := r.URL.Query()
+	merged := map[string]any{}
+	for _, key := range []string{
+		"context_compress_enabled", "context_compress_mode",
+		"context_compress_trigger_percent", "tools_name_case",
+	} {
+		if value, found := payload[key]; found {
+			merged[key] = value
+		}
+		if value := query.Get(key); value != "" {
+			merged[key] = value
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	writeJSON(w, map[string]any{
+		"ok":      true,
+		"runtime": s.Settings.UpdateFrom(merged),
+	})
+}
+
+// isLoopback mirrors the legacy console guard.
+func isLoopback(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return host == "testclient" || host == "localhost"
 }
 
 // P1 health subset: four keys only. The remaining frozen keys

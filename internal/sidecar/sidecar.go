@@ -61,46 +61,41 @@ type KeyPool interface {
 	Len() int
 	KeyAt(index int) string
 	CooldownSeconds() float64
+	// SetQuotaReading writes one lane's balance-derived quota state.
+	SetQuotaReading(lane int, remaining, resetAt *float64, unit, label string, limit *float64) bool
 }
 
 // BalanceReader feeds cached per-key quota readings back into the pool.
 type BalanceReader interface {
-	HasBalanceAPI(providerID string) bool
-	CachedReading(providerID string, index int) (map[string]any, bool)
+	// ParkSpentReadings returns the quota updates for every key of the
+	// provider with a balance API; a provider without one yields none.
+	ParkSpentReadings(providerID string, count int) []QuotaUpdate
+	// QuotaWait is the fallback park length for a quota wall whose response
+	// carries no stamp; 0 keeps the caller's default.
+	QuotaWait(providerID string) float64
+	// Forget drops the provider's cached readings after a spend.
 	Forget(providerID string)
 }
 
+// QuotaUpdate is one lane's balance-derived quota change.
+type QuotaUpdate struct {
+	Lane      int
+	Remaining *float64
+	ResetAt   *float64
+	Unit      string
+	Label     string
+	Limit     *float64
+}
+
 // RuntimeSettings carries the operator's switches the client reads:
-// compression mode and tool-name casing.
+// compression mode and tool-name casing. The trigger math lives in
+// core/runtimesettings (PolicyFor) so the console and the forwarder share
+// one implementation.
 type RuntimeSettings struct {
 	CompressEnabled bool
 	CompressMode    string // "summary" (default) or "truncate"
 	CompressTrigger int
 	ToolsNameCase   string // "client" (default) or "lower"
-}
-
-// CompressionPolicy renders the switch into the budget the compressor
-// reads; a context_window of 0 falls back to the conservative default.
-func (s RuntimeSettings) CompressionPolicy(contextWindow int) map[string]any {
-	window := contextWindow
-	if window <= 0 {
-		window = 140000
-	}
-	percent := s.CompressTrigger
-	if percent <= 0 {
-		percent = 70
-	}
-	trigger := window * percent / 100
-	if trigger < 1 {
-		trigger = 1
-	}
-	return map[string]any{
-		"enabled":         s.CompressEnabled,
-		"mode":            s.CompressMode,
-		"trigger_percent": percent,
-		"context_window":  window,
-		"trigger_tokens":  trigger,
-	}
 }
 
 // ModelSpec is one declared model fact; the fields the body encoder reads.

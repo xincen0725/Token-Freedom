@@ -3,6 +3,19 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P2 接线收尾：余额停车 + 运行时开关 + 控制面 API
+
+- 新增 `internal/core/balance`：每日额度最小面——缓存读数的停车长度判定
+  （过期读数非证据、重置时间戳计、每日重置平台回退次日本地午夜）、
+  全链停车进池、无余额 API 的供应商短路。
+- 新增 `internal/core/runtimesettings`：运行时开关的最小面——压缩默认值
+  （开默认关/摘要模式/70% 触发）、开关文档加载与更新、压缩预算数学
+  （200K 天花板 + 输出预留 + 95% 余量，`PolicyFor` 供全链路共享）。
+- 扩展 `internal/sidecar`：开关每请求重读（控制面翻转下一请求生效）、
+  余额停车接线（`Balances` 源 + `quota_wait` 兜底 + 成功路径遗忘）。
+- 新增 `POST|GET /api/console/settings/runtime`：首个控制面端点，
+  Loopback-only，JSON 体 + 查询参数合并（查询优先），回报 `{"ok":true,"runtime":…}`。
+
 ## 2026-12-19 —— P2 核心链路第七模块（sidecar 转发客户端与压缩/修复/事件纯函数面）
 
 - 新增 `internal/sidecar`：OpenAI 兼容 sidecar 转发客户端——规范请求转

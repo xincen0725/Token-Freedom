@@ -17,6 +17,7 @@ import (
 	"github.com/xincen0725/token-freedom/internal/core/ctxtrim"
 	"github.com/xincen0725/token-freedom/internal/core/events"
 	"github.com/xincen0725/token-freedom/internal/core/keypool"
+	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 )
 
 // MaxShortWaits is how many short waits one request may absorb. Mirrors
@@ -74,6 +75,9 @@ func (a *PoolAdapter) CoolingSummary() string        { return a.Pool.CoolingSumm
 func (a *PoolAdapter) Len() int                      { return a.Pool.Len() }
 func (a *PoolAdapter) KeyAt(index int) string        { return a.Pool.KeyAt(index) }
 func (a *PoolAdapter) CooldownSeconds() float64      { return a.Pool.CooldownSeconds() }
+func (a *PoolAdapter) SetQuotaReading(lane int, remaining, resetAt *float64, unit, label string, limit *float64) bool {
+	return a.Pool.SetQuotaReading(lane, remaining, resetAt, unit, label, limit)
+}
 
 // Client is the OpenAI-compatible sidecar forwarder.
 type Client struct {
@@ -81,6 +85,13 @@ type Client struct {
 	Pool     KeyPool
 	HTTP     Transport
 	Settings *RuntimeSettings
+	// SettingsSource, when set, re-reads the operator switches on every
+	// request: the console flips are effective on the *next* request, not
+	// only at construction.
+	SettingsSource func() RuntimeSettings
+	// Balances feeds the provider's cached balance readings; nil disables
+	// the parking path (a route without a balance API).
+	Balances BalanceReader
 	// Sleep and NowUnix are injectable for tests.
 	Sleep   func(time.Duration)
 	NowUnix func() float64
@@ -220,6 +231,11 @@ func (c *Client) NoteResponse(lane int, statusCode int, headers map[string]strin
 		if seconds == nil {
 			seconds = events.ResetSecondsFromBody([]byte(detail), c.NowUnix)
 		}
+		if seconds == nil && c.Balances != nil {
+			if wait := c.Balances.QuotaWait(c.Config.ID); wait > 0 {
+				seconds = &wait
+			}
+		}
 		if seconds == nil {
 			fallback := c.Pool.CooldownSeconds()
 			seconds = &fallback
@@ -253,10 +269,15 @@ func WorthAnotherKey(statusCode int) bool {
 // tool-name casing and history compression (truncate mode; summary mode
 // without a summariser leaves history unchanged by design).
 func (c *Client) ApplySwitches(body map[string]any, spec *ModelSpec, request *contracts.CanonicalRequest, ask Summariser) map[string]any {
-	if c.Settings == nil {
+	settings := c.Settings
+	if c.SettingsSource != nil {
+		snapshot := c.SettingsSource()
+		settings = &snapshot
+	}
+	if settings == nil {
 		return body
 	}
-	if c.Settings.ToolsNameCase == "lower" {
+	if settings.ToolsNameCase == "lower" {
 		for _, tool := range toolsSlice(body["tools"]) {
 			function := Obj(tool["function"])
 			if function == nil {
@@ -267,7 +288,7 @@ func (c *Client) ApplySwitches(body map[string]any, spec *ModelSpec, request *co
 			}
 		}
 	}
-	if !c.Settings.CompressEnabled {
+	if !settings.CompressEnabled {
 		return body
 	}
 	rawMessages, ok := body["messages"].([]map[string]any)
@@ -278,12 +299,18 @@ func (c *Client) ApplySwitches(body map[string]any, spec *ModelSpec, request *co
 	if spec != nil {
 		contextWindow = spec.ContextWindow
 	}
-	policy := c.Settings.CompressionPolicy(contextWindow)
+	maxOutput := 0
+	if request != nil {
+		maxOutput = request.MaxTokens
+	}
+	policy := runtimesettings.PolicyFor(
+		settings.CompressMode, settings.CompressTrigger,
+		contextWindow, maxOutput, false)
 	budget := intValue(policy["trigger_tokens"])
 	if budget <= 0 {
 		budget = 140000
 	}
-	mode := c.Settings.CompressMode
+	mode := settings.CompressMode
 	if mode == "" {
 		mode = "summary"
 	}
@@ -333,6 +360,7 @@ func intValue(value any) int {
 // Stream forwards one canonical request and emits the translated event
 // stream. Retrying happens only before the first event reaches the caller.
 func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.CanonicalEvent) error) *UpstreamError {
+	c.parkSpentKeys()
 	spec := c.Config.SpecFor(request.Model)
 	body := ToOpenAIBody(request, spec)
 	body = c.ApplySwitches(body, spec, &request, nil)
@@ -406,6 +434,9 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 		}
 		c.Pool.NoteSuccess()
 		c.Pool.NoteQuota(lane, response.Headers)
+		if c.Balances != nil {
+			c.Balances.Forget(c.Config.ID)
+		}
 		if err := c.forwardSSE(response.Body, emit); err != nil {
 			return &UpstreamError{Status: 502, Code: "upstream_error", Message: err.Error(), Cause: err}
 		}
@@ -464,6 +495,17 @@ func (c *Client) forwardSSE(body []byte, emit func(contracts.CanonicalEvent) err
 	done := contracts.CanonicalEvent{Type: contracts.EventTypeDone, FinishReason: finishReason}
 	_ = emit(done)
 	return nil
+}
+
+// parkSpentKeys feeds cached balance readings into the pool's unified
+// quota state once per request, exactly where the legacy stream() did.
+func (c *Client) parkSpentKeys() {
+	if c.Balances == nil {
+		return
+	}
+	for _, update := range c.Balances.ParkSpentReadings(c.Config.ID, c.Pool.Len()) {
+		c.Pool.SetQuotaReading(update.Lane, update.Remaining, update.ResetAt, update.Unit, update.Label, update.Limit)
+	}
 }
 
 // Summarise performs the one non-streaming call used to write the summary
