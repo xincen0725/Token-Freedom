@@ -3,6 +3,12 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-19 —— P2 核心链路首模块（协议解析 + SSE 渲染）
+
+- 新增 `internal/core/contracts`：统一中间表示（请求/事件/工具调用/用量）。
+- 新增 `internal/core/protocol`：三协议入口解析（OpenAI chat、Anthropic messages、OpenAI responses），含会话键与 OrcaTerm 工具回退。
+- 新增 `internal/core/render`：流式 SSE 渲染（三协议）+ 非流式响应，行为与旧网关 golden 样本逐帧一致。
+
 ## 2026-12-19 —— 语言面收口：工具全部 Go 化
 
 - 三个工具脚本由 Python 重写为 Go（零第三方依赖、行为一致）：
