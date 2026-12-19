@@ -6,18 +6,20 @@ import (
 	"testing"
 )
 
-// TestBlocksAreComplete checks the five blocks assemble into a page whose
-// structure is intact: one DOCTYPE, one <body> open/close pair, util and
-// api scripts before the main script, footer exactly as the legacy file
-// ends.
+// TestBlocksAreComplete checks the seven blocks assemble into a page whose
+// structure is intact: one DOCTYPE, one <body> open/close pair, util, api,
+// pages and shell scripts before the main script, footer exactly as the
+// legacy file ends.
 func TestBlocksAreComplete(t *testing.T) {
 	root := repoRoot(t)
 	blocks := Blocks{
-		Head: string(readBlock(t, filepath.Join(root, "web", "templates", "head.html"))),
-		Body: string(readBlock(t, filepath.Join(root, "web", "templates", "body.html"))),
-		Util: string(readBlock(t, filepath.Join(root, "web", "static", "util.js"))),
-		API:  string(readBlock(t, filepath.Join(root, "web", "static", "api.js"))),
-		JS:   string(readBlock(t, filepath.Join(root, "web", "static", "console.js"))),
+		Head:  string(readBlock(t, filepath.Join(root, "web", "templates", "head.html"))),
+		Body:  string(readBlock(t, filepath.Join(root, "web", "templates", "body.html"))),
+		Util:  string(readBlock(t, filepath.Join(root, "web", "static", "util.js"))),
+		API:   string(readBlock(t, filepath.Join(root, "web", "static", "api.js"))),
+		Pages: string(readBlock(t, filepath.Join(root, "web", "static", "pages.js"))),
+		Shell: string(readBlock(t, filepath.Join(root, "web", "static", "shell.js"))),
+		JS:    string(readBlock(t, filepath.Join(root, "web", "static", "console.js"))),
 	}
 	page := PageFrom(blocks)
 
@@ -27,30 +29,33 @@ func TestBlocksAreComplete(t *testing.T) {
 	if countOf(page, "<body>") != 1 || countOf(page, "</body>") != 1 {
 		t.Fatal("page must carry exactly one body pair")
 	}
-	if countOf(page, "<script>") != 3 || countOf(page, "</script>") != 3 {
-		t.Fatalf("page must carry exactly three script pairs (util + api + main), got %d/%d",
+	if countOf(page, "<script>") != 5 || countOf(page, "</script>") != 5 {
+		t.Fatalf("page must carry exactly five script pairs (util + api + pages + shell + main), got %d/%d",
 			countOf(page, "<script>"), countOf(page, "</script>"))
 	}
 	wantSuffix := "</script>\r\n</body>\r\n</html>\r\n"
 	if !stringsEqualFold(lastN(page, len(wantSuffix)), wantSuffix) {
 		t.Fatalf("page footer wrong: %.60q", lastN(page, 60))
 	}
-	// David vs Goliath order check: util and api scripts must open before
-	// the main script, util before api.
+	// Order check: util < api < pages < shell < main.
 	utilOpen := indexOf(page, "<script>\r\n"+blocks.Util)
 	apiOpen := indexOf(page, "<script>\r\n"+blocks.API)
+	pagesOpen := indexOf(page, "<script>\r\n"+blocks.Pages)
+	shellOpen := indexOf(page, "<script>\r\n"+blocks.Shell)
 	mainOpen := indexOf(page, "<script>\r\n"+blocks.JS)
-	if utilOpen < 0 || apiOpen < 0 || mainOpen < 0 {
-		t.Fatalf("script blocks not found: util=%d api=%d main=%d", utilOpen, apiOpen, mainOpen)
+	if utilOpen < 0 || apiOpen < 0 || pagesOpen < 0 || shellOpen < 0 || mainOpen < 0 {
+		t.Fatalf("script blocks not found: util=%d api=%d pages=%d shell=%d main=%d",
+			utilOpen, apiOpen, pagesOpen, shellOpen, mainOpen)
 	}
-	if utilOpen >= apiOpen || apiOpen >= mainOpen {
-		t.Fatalf("script order must be util < api < main: got util=%d api=%d main=%d", utilOpen, apiOpen, mainOpen)
+	if !(utilOpen < apiOpen && apiOpen < pagesOpen && pagesOpen < shellOpen && shellOpen < mainOpen) {
+		t.Fatalf("script order must be util < api < pages < shell < main: got util=%d api=%d pages=%d shell=%d main=%d",
+			utilOpen, apiOpen, pagesOpen, shellOpen, mainOpen)
 	}
 }
 
 // TestModuleSplitPreservesLegacyFunctions checks the extracted functions
 // live in their module files and no longer double-define in console.js —
-// the module boundaries the second and third functional slices created.
+// the module boundaries the functional slices created.
 func TestModuleSplitPreservesLegacyFunctions(t *testing.T) {
 	root := repoRoot(t)
 	util := string(readBlock(t, filepath.Join(root, "web", "static", "util.js")))
@@ -71,8 +76,33 @@ func TestModuleSplitPreservesLegacyFunctions(t *testing.T) {
 			t.Errorf("api.js missing %s", name)
 		}
 	}
+	pages := string(readBlock(t, filepath.Join(root, "web", "static", "pages.js")))
+	pagesNames := []string{
+		"renderTavily", "renderLogRows", "renderLogs", "renderMetrics",
+		"renderActivity", "renderUsage", "renderEgress", "renderMemoryPaths",
+		"renderFallbackHint", "renderMemoryWriter", "renderSettings",
+		"renderInjection", "renderExternalModelEdit", "renderExternalPick",
+		"renderExternal", "renderAgents", "renderModelPicker", "renderLogin",
+	}
+	for _, name := range pagesNames {
+		if !stringsContains(pages, "function "+name+"(") {
+			t.Errorf("pages.js missing %s", name)
+		}
+	}
+	shell := string(readBlock(t, filepath.Join(root, "web", "static", "shell.js")))
+	shellNames := []string{"scopeTag", "healthDot", "navButton", "renderSidebar", "switchPlatform"}
+	for _, name := range shellNames {
+		if !stringsContains(shell, "function "+name+"(") {
+			t.Errorf("shell.js missing %s", name)
+		}
+	}
+	if !stringsContains(shell, "const SETTING_SCOPE = {") {
+		t.Error("shell.js missing the SETTING_SCOPE constant block")
+	}
 	js := string(readBlock(t, filepath.Join(root, "web", "static", "console.js")))
-	for _, name := range append([]string{"esc", "fmtNum", "fmtSeconds", "fmtSpeed", "fmtCredit", "maskKey", "signature"}, apiNames...) {
+	for _, name := range append(append(append(append([]string{},
+		"esc", "fmtNum", "fmtSeconds", "fmtSpeed", "fmtCredit", "maskKey", "signature"),
+		apiNames...), pagesNames...), shellNames...) {
 		if stringsContains(js, "function "+name+"(") {
 			t.Errorf("console.js still defines %s — must live in its module once extracted", name)
 		}

@@ -14,16 +14,19 @@ import (
 var ErrBlockUnreadable = errors.New("console web block unreadable")
 
 // Blocks is one resolved set of block contents; the assembler cuts the page
-// exactly at the natural boundaries. Util and API carry the shared helper
-// and data-facing scripts (functional slices 2 and 3): each is emitted as
-// its own <script> tag *before* the main script, so every main-script
-// reference stays in scope and the browser behaviour matches a single file.
+// exactly at the natural boundaries. Util, API, Pages and Shell carry the
+// shared helper, data-facing, page-render and shell scripts (functional
+// slices 2-5): each is emitted as its own <script> tag *before* the main
+// script, so every main-script reference stays in scope and browser
+// behaviour matches a single file.
 type Blocks struct {
-	Head string // DOCTYPE .. </head>
-	Body string // <body> .. first <script>
-	Util string // shared helpers (slice 2)
-	API  string // data-facing load functions (slice 3)
-	JS   string // the inline main script body
+	Head  string // DOCTYPE .. </head>
+	Body  string // <body> .. first <script>
+	Util  string // shared helpers (slice 2)
+	API   string // data-facing load functions (slice 3)
+	Pages string // page-facing render functions (slice 4)
+	Shell string // sidebar/nav/platform-switch shell (slice 5)
+	JS    string // the inline main script body
 }
 
 // Assembler caches the blocks by mtime and joins them into the served page.
@@ -32,7 +35,7 @@ type Assembler struct {
 	mu     sync.Mutex
 	cached struct {
 		ok     bool
-		meta   [5]int64 // mtimes for head/body/util/api/js
+		meta   [7]int64 // mtimes for head/body/util/api/pages/shell/js
 		blocks Blocks
 	}
 }
@@ -47,11 +50,12 @@ func New(dir string) *Assembler {
 func (a *Assembler) Blocks() (Blocks, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	names := [5]string{
+	names := [7]string{
 		"templates/head.html", "templates/body.html",
-		"static/util.js", "static/api.js", "static/console.js",
+		"static/util.js", "static/api.js", "static/pages.js",
+		"static/shell.js", "static/console.js",
 	}
-	metadata := [5]int64{}
+	metadata := [7]int64{}
 	for index, name := range names {
 		full := filepath.Join(a.dir, filepath.FromSlash(name))
 		info, err := os.Stat(full)
@@ -63,22 +67,18 @@ func (a *Assembler) Blocks() (Blocks, error) {
 	if a.cached.ok && metadata == a.cached.meta {
 		return a.cached.blocks, nil
 	}
-	read := func(index int) (string, error) {
-		data, err := os.ReadFile(filepath.Join(a.dir, filepath.FromSlash(names[index])))
-		if err != nil {
-			return "", err
-		}
-		return string(data), nil
-	}
-	values := [5]string{}
+	values := [7]string{}
 	for index := range values {
-		value, err := read(index)
+		data, err := os.ReadFile(filepath.Join(a.dir, filepath.FromSlash(names[index])))
 		if err != nil {
 			return Blocks{}, err
 		}
-		values[index] = value
+		values[index] = string(data)
 	}
-	blocks := Blocks{Head: values[0], Body: values[1], Util: values[2], API: values[3], JS: values[4]}
+	blocks := Blocks{
+		Head: values[0], Body: values[1], Util: values[2], API: values[3],
+		Pages: values[4], Shell: values[5], JS: values[6],
+	}
 	a.cached.ok = true
 	a.cached.meta = metadata
 	a.cached.blocks = blocks
@@ -96,7 +96,8 @@ func (a *Assembler) Page() (string, error) {
 
 // PageFrom is the pure join shared by the server path and the tests: the
 // blocks plus the CRLF wrappers the legacy file uses around each script.
-// Util and API become their own <script> tags *before* the main one.
+// Util, API, Pages and Shell become their own <script> tags *before* the
+// main one.
 func PageFrom(blocks Blocks) string {
 	prefix := ""
 	if blocks.Util != "" {
@@ -104,6 +105,12 @@ func PageFrom(blocks Blocks) string {
 	}
 	if blocks.API != "" {
 		prefix += "<script>\r\n" + blocks.API + "</script>\r\n"
+	}
+	if blocks.Pages != "" {
+		prefix += "<script>\r\n" + blocks.Pages + "</script>\r\n"
+	}
+	if blocks.Shell != "" {
+		prefix += "<script>\r\n" + blocks.Shell + "</script>\r\n"
 	}
 	return blocks.Head + blocks.Body + prefix + "<script>\r\n" + blocks.JS + "</script>\r\n</body>\r\n</html>\r\n"
 }

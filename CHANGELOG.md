@@ -3,6 +3,15 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P3 控制台第四、五片（页面组件 + 外壳侧栏，§7 拆序全部完成）
+
+- 新增 `web/static/pages.js`：18 个页面 render 函数纯移动入档；调度器
+  renderBody/renderBodyInner 及全部交互留在主脚本。
+- 新增 `web/static/shell.js`：SETTING_SCOPE 常量块 + scopeTag/healthDot/
+  navButton/renderSidebar/switchPlatform 五个外壳函数纯移动入档。
+- 汇编器七块：util → api → pages → shell → main 五 script 序，作用域不变。
+- 五脚本 node --check + 存根 eval 冒烟均过。
+
 ## 2026-12-20 —— P3 控制台第三片（数据面 api.js 抽出）
 
 - 新增 `web/static/api.js`：13 个数据面函数（loadMetrics/loadEgress/
