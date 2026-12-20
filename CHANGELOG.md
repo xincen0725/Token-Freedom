@@ -3,6 +3,18 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P4-c：direct sidecar 模式（新网关自己转发）
+
+- 新增 `internal/core/providers`：新网关自有 TOML 装载面
+  （models 双形状、默认回填、kiro auto 过滤、api_key_env 间接密钥）。
+- 新增 `internal/service`：provider registry + canonical→sidecar→SSE
+  直转服务层。
+- 增量渲染同源化：缓冲与直播共享 ChatStreamWriter，一处语法守护。
+- 引擎分派 `TF_BACKEND`：`go` 走 direct sidecar，否则旧透传不变；
+  未设 `TF_PROVIDERS_FILE` 完全不改旧行为。
+- 进程级 e2e：valid 三帧回吐 / no-route 流式错误帧 / 坏形 400；
+  旧网关持续运行零触碰。
+
 ## 2026-12-20 —— P4-b：目录序列化面 + 透传壳 API key 校验面
 
 - 新增 `internal/core/catalogentry`：/v1/models 条目线序序列化

@@ -18,9 +18,11 @@ import (
 
 	"github.com/xincen0725/token-freedom/internal/core/apikeys"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
+	"github.com/xincen0725/token-freedom/internal/core/render"
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/modelcatalog"
 	"github.com/xincen0725/token-freedom/internal/protocol"
+	"github.com/xincen0725/token-freedom/internal/service"
 	"github.com/xincen0725/token-freedom/internal/web/assembly"
 )
 
@@ -41,6 +43,15 @@ type Config struct {
 	// turns the shell into the verifier: a bad token never reaches the
 	// legacy, and the envelope reads exactly what deps.py would answer.
 	APIKeys []string
+	// ProvidersFile, when set together with Backend "go", turns the
+	// gateway into the direct sidecar forwarder (P4-c).
+	ProvidersFile string
+	// Backend selects the /v1/chat/completions engine: "go" routes via
+	// the service registry; anything else is the legacy passthrough.
+	Backend string
+	// StateDir is the key-pool state directory for direct mode; empty
+	// keeps pools memory-only.
+	StateDir string
 }
 
 // maxPassThroughBody bounds the validated request the shell forwards; the
@@ -60,6 +71,9 @@ type Server struct {
 	Console *consoleweb.Assembler
 	// Legacy is the transport the passthrough shell forwards through.
 	Legacy Transport
+	// Registry is the direct-mode provider registry (P4-c); nil until
+	// main wires it from the providers file.
+	Registry *service.Registry
 }
 
 // Transport is the HTTP seam used by the passthrough shell. The shape is
@@ -85,10 +99,20 @@ func (s *Server) Handler() http.Handler {
 	if s.Console != nil {
 		mux.HandleFunc("GET /console", s.handleConsole)
 	}
-	if s.Config.LegacyBase != "" {
-		mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletionsLegacy)
+	if s.Config.LegacyBase != "" || s.Config.ProvidersFile != "" {
+		mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	}
 	return s.withRequestID(s.withAccessLog(mux))
+}
+
+// handleChatCompletions picks the engine: direct sidecar (Backend "go")
+// when a provider file is loaded, otherwise the legacy passthrough.
+func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	if s.Config.Backend == "go" && s.Config.ProvidersFile != "" && s.Registry != nil {
+		s.handleChatCompletionsDirect(w, r)
+		return
+	}
+	s.handleChatCompletionsLegacy(w, r)
 }
 
 // handleChatCompletionsLegacy is the P4-a passthrough shell: validate the
@@ -152,6 +176,93 @@ func (s *Server) handleChatCompletionsLegacy(w http.ResponseWriter, r *http.Requ
 	}
 	w.WriteHeader(response.StatusCode)
 	_, _ = w.Write(response.Body)
+}
+
+// handleChatCompletionsDirect is the P4-c direct sidecar engine: the same
+// canonical parse the shell runs, then one client stream resolved by the
+// provider registry, rendered token by token with the writer the buffered
+// renderer shares. The legacy gateway is not consulted at all.
+func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Request) {
+	if len(s.Config.APIKeys) > 0 {
+		if failure := apikeys.Check(
+			r.Header.Get("Authorization"), s.Config.APIKeys, true, isLoopback(r),
+		); failure != nil {
+			writeErr(w, failure.Status, failure.Message, failure.Typ, failure.Code)
+			return
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxPassThroughBody+1))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "request body unreadable", "invalid_request_error", "invalid_request")
+		return
+	}
+	if len(raw) > maxPassThroughBody {
+		writeErr(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("request body exceeds %d bytes", maxPassThroughBody),
+			"invalid_request_error", "payload_too_large")
+		return
+	}
+	var data map[string]any
+	if err := json.Unmarshal(raw, &data); err != nil {
+		writeErr(w, http.StatusBadRequest, "request body must be valid JSON",
+			"invalid_request_error", "invalid_request")
+		return
+	}
+	model := ""
+	if text, ok := data["model"].(string); ok {
+		model = text
+	}
+	parsed, err := service.ParseChat(data, headerMap(r.Header))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_request")
+		return
+	}
+
+	flusher, _ := w.(http.Flusher)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	if _, client := s.Registry.Resolve(model); client == nil {
+		// The stream has started; a model nothing serves cannot switch
+		// response type, so it lands as an SSE error frame, matching the
+		// legacy streaming-commit-then-refuse behaviour.
+		_ = writeSSE(w, flusher, render.ErrorFrame("no provider serves this model", "not_implemented", "server_error"))
+		return
+	}
+
+	out := func(frame string) error {
+		return writeSSE(w, flusher, frame)
+	}
+	status, upstreamErr := s.Registry.Forward(parsed, model, out)
+	if status != 0 && upstreamErr != nil {
+		// Mid-stream failure: the transcript already started; emit the
+		// classified error frame and close, never switch the status code.
+		log.Printf("direct chat %s: %v", model, upstreamErr)
+		_ = writeSSE(w, flusher, render.ErrorFrame(upstreamErr.Error(), errorCodeOf(upstreamErr), "upstream_error"))
+		_ = out("data: [DONE]\n\n")
+	}
+}
+
+func writeSSE(w http.ResponseWriter, flusher http.Flusher, frame string) error {
+	if frame == "" {
+		return nil
+	}
+	if _, err := w.Write([]byte(frame)); err != nil {
+		return err
+	}
+	if flusher != nil {
+		flusher.Flush()
+	}
+	return nil
+}
+
+func errorCodeOf(err error) string {
+	if err == nil {
+		return "upstream_error"
+	}
+	return "upstream_error"
 }
 
 // handleConsole serves the assembled page, loopback-only like the legacy

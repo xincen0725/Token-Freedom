@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	providerscore "github.com/xincen0725/token-freedom/internal/core/providers"
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/httpd"
+	"github.com/xincen0725/token-freedom/internal/service"
 	"github.com/xincen0725/token-freedom/internal/web/assembly"
 )
 
@@ -74,6 +76,9 @@ func main() {
 		webDir = "web"
 	}
 	legacyBase := os.Getenv("TF_LEGACY_BASE")
+	backend := os.Getenv("TF_BACKEND")
+	providersFile := os.Getenv("TF_PROVIDERS_FILE")
+	stateDir := os.Getenv("TF_STATE_DIR")
 	apiKeys := []string{}
 	if raw := os.Getenv("TF_API_KEYS"); raw != "" {
 		for _, key := range strings.Split(raw, ",") {
@@ -86,6 +91,7 @@ func main() {
 	srv := &httpd.Server{Config: httpd.Config{
 		ModelsDir: modelsDir, SettingsFile: settingsFile, WebDir: webDir,
 		LegacyBase: legacyBase, APIKeys: apiKeys,
+		ProvidersFile: providersFile, Backend: backend, StateDir: stateDir,
 	}}
 	if settingsFile != "" {
 		srv.Settings = runtimesettings.New(settingsFile)
@@ -99,9 +105,18 @@ func main() {
 		// longest legacy model turn before it streams its first frame.
 		srv.Legacy = &legacyTransport{base: legacyBase, timeout: 90 * time.Second}
 	}
+	if backend == "go" && providersFile != "" {
+		providers, err := providerscore.LoadProviders(providersFile)
+		if err != nil {
+			log.Fatalf("load providers %s: %v", providersFile, err)
+		}
+		srv.Registry = service.NewRegistry(providers, srv.Settings, stateDir)
+		srv.Registry.Start()
+		log.Printf("direct mode: %d providers loaded from %s", len(srv.Registry.Clients), providersFile)
+	}
 	addr := ":" + port
-	log.Printf("apihub listening on %s (models_dir=%s settings=%s web=%s legacy=%s)",
-		addr, modelsDir, settingsFile, webDir, legacyBase)
+	log.Printf("apihub listening on %s (models_dir=%s settings=%s web=%s legacy=%s backend=%s)",
+		addr, modelsDir, settingsFile, webDir, legacyBase, backend)
 	if err := http.ListenAndServe(addr, srv.Handler()); err != nil {
 		log.Fatalf("listen %s: %v", addr, err)
 	}

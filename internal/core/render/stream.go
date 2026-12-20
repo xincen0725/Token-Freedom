@@ -54,160 +54,20 @@ func (b jsonBuffer) Bytes() []byte { return []byte(b) }
 
 // RenderChatStream emits the OpenAI chat.completions SSE frames for a slice
 // of canonical events. The frame sequence is pinned by legacy
-// render_chat_stream (announcement/repair rules preserved verbatim).
+// render_chat_stream (announcement/repair rules preserved verbatim). The
+// buffered path is the writer pipeline itself: same grammar, single source.
 func RenderChatStream(events []contracts.CanonicalEvent, model string) []string {
-	completionID := "chatcmpl-" + uuidHex()
-	created := unixNow()
-	var frames []string
-	emit := func(v any) { frames = append(frames, sseFrameJSON(v, "")) }
-
-	emit(map[string]any{
-		"id":      completionID,
-		"object":  "chat.completion.chunk",
-		"created": created,
-		"model":   model,
-		"choices": []any{
-			map[string]any{"index": 0, "delta": map[string]any{"role": "assistant"}, "finish_reason": nil},
-		},
-	})
-
-	finishReason := "stop"
-	var usage *contracts.Usage
-	sawToolCalls := false
-	announced := map[int]string{}
-	unnamed := map[int]string{}
-	named := map[int]bool{}
-
+	writer := NewChatStreamWriter(model)
+	// The announcement frame lives inside the writer; the buffered path
+	// collects everything, Feed results included.
+	frames := append([]string{}, writer.Frames()...)
 	for _, event := range events {
-		switch event.Type {
-		case contracts.EventTypeTextDelta:
-			if event.Delta != nil && *event.Delta != "" {
-				emit(map[string]any{
-					"id":      completionID,
-					"object":  "chat.completion.chunk",
-					"created": created,
-					"model":   model,
-					"choices": []any{
-						map[string]any{"index": 0, "delta": map[string]any{"content": *event.Delta}, "finish_reason": nil},
-					},
-				})
-			}
-		case contracts.EventTypeReasoningDelta:
-			if event.Delta != nil && *event.Delta != "" {
-				emit(map[string]any{
-					"id":      completionID,
-					"object":  "chat.completion.chunk",
-					"created": created,
-					"model":   model,
-					"choices": []any{
-						map[string]any{"index": 0, "delta": map[string]any{"reasoning_content": *event.Delta}, "finish_reason": nil},
-					},
-				})
-			}
-		case contracts.EventTypeToolCallDelta:
-			if event.ToolCall == nil {
-				continue
-			}
-			delta := event.ToolCall
-			sawToolCalls = true
-			callDelta := map[string]any{
-				"index":    delta.Index,
-				"type":     "function",
-				"function": map[string]any{"arguments": delta.ArgumentsDelta},
-			}
-			seen, wasSeen := announced[delta.Index]
-			if delta.ID != nil && *delta.ID != "" {
-				callDelta["id"] = *delta.ID
-				if !wasSeen {
-					announced[delta.Index] = *delta.ID
-				}
-			} else if !wasSeen && (delta.Name != nil || delta.ArgumentsDelta != "") {
-				fresh := syntheticCallID(delta.Index)
-				announced[delta.Index] = fresh
-				callDelta["id"] = fresh
-			} else {
-				_ = seen
-			}
-			if delta.Name != nil && *delta.Name != "" {
-				callDelta["function"].(map[string]any)["name"] = *delta.Name
-				named[delta.Index] = true
-			} else if !wasSeen && delta.ArgumentsDelta == "" {
-				callDelta["function"].(map[string]any)["name"] = syntheticCallName(delta.Index)
-				named[delta.Index] = true
-			} else if !named[delta.Index] {
-				unnamed[delta.Index] = syntheticCallName(delta.Index)
-			}
-			emit(map[string]any{
-				"id":      completionID,
-				"object":  "chat.completion.chunk",
-				"created": created,
-				"model":   model,
-				"choices": []any{
-					map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{callDelta}}, "finish_reason": nil},
-				},
-			})
-		case contracts.EventTypeUsage:
-			usage = event.Usage
-		case contracts.EventTypeError:
-			if event.Error != nil {
-				emit(map[string]any{"error": map[string]any{
-					"code":      event.Error.Code,
-					"message":   event.Error.Message,
-					"retryable": event.Error.Retryable,
-				}})
-				frames = append(frames, "data: [DONE]\n\n")
-				return frames
-			}
-		case contracts.EventTypeDone:
-			finishReason = NormalizeFinishReason(event.FinishReason)
+		frames = append(frames, writer.Feed(event, model)...)
+		if writer.Closed() {
+			return frames
 		}
 	}
-
-	if sawToolCalls && finishReason == "stop" {
-		finishReason = "tool_calls"
-	}
-	// The mirror case: a finish reason promising a call while none was sent.
-	if (finishReason == "tool_calls" || finishReason == "tool_use") && !sawToolCalls {
-		finishReason = "stop"
-	}
-	for index, name := range unnamed {
-		if named[index] {
-			continue
-		}
-		emit(map[string]any{
-			"id":      completionID,
-			"object":  "chat.completion.chunk",
-			"created": created,
-			"model":   model,
-			"choices": []any{
-				map[string]any{
-					"index": 0,
-					"delta": map[string]any{
-						"tool_calls": []any{
-							map[string]any{
-								"index":    index,
-								"type":     "function",
-								"function": map[string]any{"name": name, "arguments": ""},
-							},
-						},
-					},
-					"finish_reason": nil,
-				},
-			},
-		})
-	}
-	final := map[string]any{
-		"id":      completionID,
-		"object":  "chat.completion.chunk",
-		"created": created,
-		"model":   model,
-		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": finishReason}},
-	}
-	if usage != nil {
-		final["usage"] = chatUsage(*usage)
-	}
-	emit(final)
-	frames = append(frames, "data: [DONE]\n\n")
+	frames = append(frames, writer.Close(model)...)
 	return frames
 }
 
