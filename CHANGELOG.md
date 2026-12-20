@@ -3,6 +3,14 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-21 —— P6 第四片：qoder COSY 签名会话 + 指纹头
+
+- `CosySession`：RSA-1024 包 AES-128 temp key、info 身份块 AES-CBC
+  （key==IV, PKCS#7）、md5 签名覆盖 body+去 /algo 路径、20 头全字面
+  指纹（无 cosy-clientip）。
+- 旧 test_qoder_native 三例照原样 port（128B 包装、解密验身份、
+  签名重算、headers 集），全绿。
+
 ## 2026-12-21 —— P6 第三片：service native 分派接线
 
 - `Forward` 派发重排：native kind 不再被 `client == nil` 误挡
