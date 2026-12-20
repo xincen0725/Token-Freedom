@@ -3,6 +3,12 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P5 第三台 qoder：定制 Base64 / 设备身份 / envelope 与队列信号
+
+- 新增 `internal/adapters/qoder`：定制 Base64（旋转+字母表）、五项稳定
+  设备身份、排 key 紧凑 JSON、envelope 行解析、队列拒绝六级下钻、
+  OpenAI chunk→canonical 映射；差分 6 组全对齐。
+
 ## 2026-12-20 —— P5 第二台 orca：协议层 + 事件主路径（envelope 拆解家族）
 
 - 新增 `internal/orca2api`：envelope 拆解/选择/剥离、占位符判定、
