@@ -3,6 +3,15 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— 收编旧库录制 golden 样本：五台 100% 逐事件回放门禁
+
+- 新增 `internal/golden`：旧 `scripts/golden.py` 三条重放路径的端口
+  （sidecar/Anthropic/orca 分路），挂在生产解析器上。
+- 旧录制样本（minimax/orca/qoder/zcode/workbuddy）入 `fixtures/golden/`
+  作第一门禁：逐事件全等 100%、尾部 done+usage+「通了」、聚合
+  匹配率 ≥95%、无凭据四断言全过。
+- 上一轮构造电池降级为静态面兜底，不抢录制样本的主门禁地位。
+
 ## 2026-12-20 —— P5 收官 workbuddy：请求面（图像守卫 + 消息映射 + 目录行）
 
 - 新增 `internal/adapters/workbuddy`：client 前缀规则、纯文本模型
