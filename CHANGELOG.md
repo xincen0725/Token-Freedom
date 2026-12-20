@@ -3,6 +3,14 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-21 —— P6 第三片：service native 分派接线
+
+- `Forward` 派发重排：native kind 不再被 `client == nil` 误挡
+  （修了一个真实 404 bug）；`zcode-native` 走直连 Client。
+- `zcodeClientFromConfig`：api_key_env 回读 token、TF_ZCODE_ASSET_DIR
+  资产锚定 repo 根、资产缺失不崩。
+- service 测试 6 例全绿。
+
 ## 2026-12-20 —— P6 第二片：zcode 流驱动与直连客户端
 
 - `StreamDriver`：message_start usage 门、message_delta finish、

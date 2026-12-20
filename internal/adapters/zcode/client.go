@@ -33,6 +33,9 @@ func (e *UpstreamError) Error() string {
 	return "zcode upstream error"
 }
 
+// HTTPStatus exposes the typed status the dispatch layer surfaces.
+func (e *UpstreamError) HTTPStatus() int { return e.Status }
+
 // Transport is the HTTP seam: one round trip, byte bodies in and out.
 type Transport interface {
 	Do(method, url string, headers map[string]string, body []byte) (*Response, error)
@@ -202,12 +205,8 @@ func classifyHTTPError(statusCode int, raw []byte) *UpstreamError {
 	decision := classify.Decide(statusCode, parseAny(raw), "zcode", nil)
 	message := "zcode returned HTTP " + itoa(statusCode) + ": " + detail
 	if decision.Code != "" {
-		code := decision.Code
-		if decision.PlatformCode != "" {
-			code = decision.Code
-		}
 		return &UpstreamError{
-			Status: decision.HTTPStatus, Code: code,
+			Status: decision.HTTPStatus, Code: decision.Code,
 			Type: decision.ErrorType, Message: message,
 			Retryable: decision.Retryable,
 		}

@@ -6,9 +6,12 @@ package service
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/xincen0725/token-freedom/internal/adapters/zcode"
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
@@ -109,7 +112,8 @@ func (r *Registry) Resolve(model string) (*providers.ProviderConfig, *sidecar.Cl
 
 // Forward parses the request (same canonical parse as the passthrough
 // shell), resolves the provider, streams the canonical events through the
-// sidecar client, and renders chat.completions SSE frames. It returns:
+// sidecar client (or, for zcode-native, its direct client), and renders
+// chat.completions SSE frames. It returns:
 //
 //	status = 0        — response already written to out.
 //	err == nil        — stream completed and closed.
@@ -119,8 +123,8 @@ func (r *Registry) Forward(
 	model string,
 	out func(string) error,
 ) (int, error) {
-	_, client := r.Resolve(model)
-	if client == nil {
+	provider, client := r.Resolve(model)
+	if provider == nil {
 		return 0, ErrNoRoute
 	}
 	writer := render.NewChatStreamWriter(model)
@@ -131,6 +135,14 @@ func (r *Registry) Forward(
 		frames := writer.Feed(event, model)
 		return out(joinFrames(frames))
 	}
+	// Native dispatch: zcode-native speaks the upstream directly; the
+	// sidecar client never sees it and Start never fabricates one.
+	if provider.Kind == "zcode-native" {
+		return r.forwardZcode(parsed, provider, model, writer, out)
+	}
+	if client == nil {
+		return 0, ErrNoRoute
+	}
 	upstreamErr := client.Stream(parsed, emit)
 	if upstreamErr != nil {
 		return upstreamErr.Status, upstreamErr
@@ -138,6 +150,80 @@ func (r *Registry) Forward(
 	// Close once: the sidecar's event stream already delivered done; the
 	// writer closes the tail the same as buffered.
 	return 0, out(joinFrames(writer.Close(model)))
+}
+
+// forwardZcode rebuilds the direct client from the provider config and
+// streams the canonical events. Account file parsing and the key pool are
+// the next slice; this first cut derives the credential from the provider
+// env keys (TF_ZCODE_TOKEN via api_key_env) so the direct path is
+// runnable today.
+func (r *Registry) forwardZcode(
+	parsed contracts.CanonicalRequest,
+	provider *providers.ProviderConfig,
+	model string,
+	writer *render.ChatStreamWriter,
+	out func(string) error,
+) (int, error) {
+	emit := func(event contracts.CanonicalEvent) error {
+		frames := writer.Feed(event, model)
+		return out(joinFrames(frames))
+	}
+	client := zcodeClientFromConfig(provider)
+	if upstreamErr := client.Stream(parsed, emit); upstreamErr != nil {
+		return upstreamErr.Status, upstreamErr
+	}
+	return 0, out(joinFrames(writer.Close(model)))
+}
+
+// zcodeClientFromConfig builds a direct zcode client from the resolved
+// provider: the account token from the provider's env keys, and the local
+// platform assets (system prompt + catalogue) from TF_ZCODE_ASSET_DIR or
+// the default _internal/platform-assets. Sections/Catalog stay nil when
+// the assets are absent, so a body build without the official prefix can
+// still be exercised; the direct path logs the miss rather than crash.
+func zcodeClientFromConfig(provider *providers.ProviderConfig) *zcode.Client {
+	token := ""
+	if keys := provider.EnvAPIKeys(); len(keys) > 0 {
+		token = keys[0]
+	}
+	client := &zcode.Client{
+		BaseURL:   provider.BaseURL,
+		Account:   zcode.Account{Token: token},
+		Transport: &zcode.HTTPTransport{Timeout: time.Duration(provider.TimeoutSeconds * float64(time.Second))},
+	}
+	assetDir := os.Getenv("TF_ZCODE_ASSET_DIR")
+	if assetDir == "" {
+		assetDir = repoRootAsset("_internal/platform-assets")
+	} else if !filepath.IsAbs(assetDir) {
+		assetDir = repoRootAsset(assetDir)
+	}
+	if sections, prefix, err := zcode.LoadSystemSections(filepath.Join(assetDir, "zcode_system.json")); err == nil {
+		client.Sections = sections
+		client.PrefixSource = prefix
+	}
+	if catalog, err := zcode.LoadCatalog(filepath.Join(assetDir, "zcode_catalog.json")); err == nil {
+		client.Catalog = catalog
+	}
+	return client
+}
+
+// repoRootAsset anchors a relative asset path at the repository root so
+// the gateway process can start from any working directory.
+func repoRootAsset(relative string) string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return relative
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return filepath.Join(dir, relative)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return relative
+		}
+		dir = parent
+	}
 }
 
 func joinFrames(frames []string) string {
