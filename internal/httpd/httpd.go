@@ -13,8 +13,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
+	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/modelcatalog"
 	"github.com/xincen0725/token-freedom/internal/protocol"
@@ -28,7 +30,17 @@ type Config struct {
 	SettingsFile string
 	// WebDir is the P3 console source root (web/); empty disables /console.
 	WebDir string
+	// LegacyBase is the legacy gateway origin for the P4-a passthrough
+	// shell (e.g. http://127.0.0.1:8800). Empty disables the /v1
+	// passthrough route: the shell must be switched on explicitly.
+	LegacyBase string
 }
+
+// maxPassThroughBody bounds the validated request the shell forwards; the
+// legacy server.max_body_bytes default. The buffered shell exists so the
+// old gateway stays the only production truth; the direct sidecar mode
+// (P4-c) replaces it with streaming.
+const maxPassThroughBody = 4 << 20 // bytes
 
 // Server assembles the stdlib mux with method-aware route patterns
 // (Go 1.22+), then layers request-id and access-log middlewares on top.
@@ -39,6 +51,21 @@ type Server struct {
 	Settings *runtimesettings.Settings
 	// Console assembles the P3 page when WebDir is set.
 	Console *consoleweb.Assembler
+	// Legacy is the transport the passthrough shell forwards through.
+	Legacy Transport
+}
+
+// Transport is the HTTP seam used by the passthrough shell. The shape is
+// identical to sidecar.HTTPTransport.Do so a shared instance serves both.
+type Transport interface {
+	Do(method, url string, headers map[string]string, body []byte) (*Response, error)
+}
+
+// Response is a complete buffered upstream answer.
+type Response struct {
+	StatusCode int
+	Headers    map[string]string
+	Body       []byte
 }
 
 func (s *Server) Handler() http.Handler {
@@ -51,7 +78,65 @@ func (s *Server) Handler() http.Handler {
 	if s.Console != nil {
 		mux.HandleFunc("GET /console", s.handleConsole)
 	}
+	if s.Config.LegacyBase != "" {
+		mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletionsLegacy)
+	}
 	return s.withRequestID(s.withAccessLog(mux))
+}
+
+// handleChatCompletionsLegacy is the P4-a passthrough shell: validate the
+// request with the Go protocol parser (translation bugs pinned by diff
+// tests), then forward the *verbatim* body to the still-running legacy
+// gateway and stream the answer back unchanged. The old gateway remains the
+// only production truth; every byte of the reply is its reply.
+func (s *Server) handleChatCompletionsLegacy(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxPassThroughBody+1))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "request body unreadable", "invalid_request_error", "invalid_request")
+		return
+	}
+	if len(raw) > maxPassThroughBody {
+		writeErr(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("request body exceeds %d bytes", maxPassThroughBody),
+			"invalid_request_error", "payload_too_large")
+		return
+	}
+	var data map[string]any
+	if err := json.Unmarshal(raw, &data); err != nil {
+		writeErr(w, http.StatusBadRequest, "request body must be valid JSON",
+			"invalid_request_error", "invalid_request")
+		return
+	}
+	if _, err := coreprotocol.ParseChatRequest(data, coreprotocol.SessionKeyFromHeaders(headerMap(r.Header))); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error(),
+			"invalid_request_error", "invalid_request")
+		return
+	}
+
+	url := strings.TrimRight(s.Config.LegacyBase, "/") + "/v1/chat/completions"
+	headers := map[string]string{
+		"content-type": r.Header.Get("Content-Type"),
+	}
+	if value := r.Header.Get("Authorization"); value != "" {
+		headers["authorization"] = value
+	}
+	if value := r.Header.Get("X-Request-Id"); value != "" {
+		headers["x-request-id"] = value
+	}
+	transport := s.Legacy
+	response, transportErr := transport.Do("POST", url, headers, raw)
+	if transportErr != nil {
+		log.Printf("legacy passthrough %s: %v", url, transportErr)
+		writeErr(w, http.StatusBadGateway, "legacy gateway unreachable",
+			"upstream_error", "upstream_error")
+		return
+	}
+	w.Header().Set("Content-Type", firstNonEmpty(response.Headers["content-type"], response.Headers["Content-Type"], "text/event-stream"))
+	if value := firstNonEmpty(response.Headers["x-request-id"], response.Headers["X-Request-Id"]); value != "" {
+		w.Header().Set("x-request-id", value)
+	}
+	w.WriteHeader(response.StatusCode)
+	_, _ = w.Write(response.Body)
 }
 
 // handleConsole serves the assembled page, loopback-only like the legacy
@@ -135,6 +220,28 @@ func isLoopback(r *http.Request) bool {
 		return ip.IsLoopback()
 	}
 	return host == "testclient" || host == "localhost"
+}
+
+// headerMap lowers request headers into the map shape the parser reads.
+func headerMap(header http.Header) map[string]string {
+	out := map[string]string{}
+	for name, values := range header {
+		if len(values) > 0 {
+			out[strings.ToLower(name)] = values[0]
+		}
+	}
+	return out
+}
+
+// firstNonEmpty returns the first non-empty of the candidates (the
+// transport stores canonicalised header keys, callers pass both casings).
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // P1 health subset: four keys only. The remaining frozen keys

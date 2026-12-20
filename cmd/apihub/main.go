@@ -1,18 +1,62 @@
-// apihub is the Token-Freedom gateway skeleton (P1): a config-driven
-// HTTP server exposing /health and /v1/models from the frozen contract,
-// the debug-only /debug/echo SSE path, and the loopback-only runtime
-// settings endpoint backed by the switch document.
+// apihub is the Token-Freedom gateway skeleton: a config-driven HTTP server
+// exposing /health, /v1/models, the debug-only /debug/echo SSE path, the
+// loopback-only runtime settings endpoint, the P3 console page, and — with
+// TF_LEGACY_BASE set — the P4-a passthrough shell for /v1/chat/completions.
 package main
 
 import (
+	"bytes"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/httpd"
 	"github.com/xincen0725/token-freedom/internal/web/assembly"
 )
+
+// legacyTransport is the P4-a passthrough carrier: one buffered round trip
+// to the still-running legacy gateway, echoing its exact answer.
+type legacyTransport struct {
+	base    string
+	timeout time.Duration
+}
+
+func (t *legacyTransport) Do(method, url string, headers map[string]string, body []byte) (*httpd.Response, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, url, reader)
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range headers {
+		if value == "" {
+			continue
+		}
+		req.Header.Set(name, value)
+	}
+	client := &http.Client{Timeout: t.timeout}
+	raw, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer raw.Body.Close()
+	payload, err := io.ReadAll(io.LimitReader(raw.Body, 64<<20))
+	if err != nil {
+		return nil, err
+	}
+	flat := map[string]string{}
+	for name, values := range raw.Header {
+		if len(values) > 0 {
+			flat[http.CanonicalHeaderKey(name)] = values[0]
+		}
+	}
+	return &httpd.Response{StatusCode: raw.StatusCode, Headers: flat, Body: payload}, nil
+}
 
 func main() {
 	port := os.Getenv("TF_PORT")
@@ -28,16 +72,27 @@ func main() {
 	if webDir == "" {
 		webDir = "web"
 	}
+	legacyBase := os.Getenv("TF_LEGACY_BASE")
 
-	srv := &httpd.Server{Config: httpd.Config{ModelsDir: modelsDir, SettingsFile: settingsFile, WebDir: webDir}}
+	srv := &httpd.Server{Config: httpd.Config{
+		ModelsDir: modelsDir, SettingsFile: settingsFile, WebDir: webDir,
+		LegacyBase: legacyBase,
+	}}
 	if settingsFile != "" {
 		srv.Settings = runtimesettings.New(settingsFile)
 	}
 	if webDir != "" {
 		srv.Console = consoleweb.New(webDir)
 	}
+	if legacyBase != "" {
+		// Buffered passthrough: the legacy gateway stays the production
+		// truth; this shell only validates and mirrors. 90 s matches the
+		// longest legacy model turn before it streams its first frame.
+		srv.Legacy = &legacyTransport{base: legacyBase, timeout: 90 * time.Second}
+	}
 	addr := ":" + port
-	log.Printf("apihub listening on %s (models_dir=%s settings=%s web=%s)", addr, modelsDir, settingsFile, webDir)
+	log.Printf("apihub listening on %s (models_dir=%s settings=%s web=%s legacy=%s)",
+		addr, modelsDir, settingsFile, webDir, legacyBase)
 	if err := http.ListenAndServe(addr, srv.Handler()); err != nil {
 		log.Fatalf("listen %s: %v", addr, err)
 	}
