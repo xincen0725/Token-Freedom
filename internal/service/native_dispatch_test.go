@@ -61,3 +61,48 @@ func TestResolveKeepsZcodeNativeKind(t *testing.T) {
 		t.Errorf("native kinds must not fabricate a sidecar client: %v", client)
 	}
 }
+
+// TestVibeCodeartsGrokResolveNativeKinds covers the three new native
+// kinds: every one resolves to its provider record without a fabricated
+// sidecar client.
+func TestVibeCodeartsGrokResolveNativeKinds(t *testing.T) {
+	for _, kind := range []string{"vibe-native", "codearts-native", "grok-native"} {
+		provider := providers.ProviderConfig{
+			ID: kind, Platform: kind[:len(kind)-len("-native")],
+			Kind: kind, Enabled: true, Models: []string{"*"},
+		}
+		provider.Normalise()
+		registry := NewRegistry([]providers.ProviderConfig{provider}, nil, "")
+		got, client := registry.Resolve("any-model")
+		if got == nil || got.Kind != kind {
+			t.Errorf("%s: resolved %v", kind, got)
+		}
+		if client != nil {
+			t.Errorf("%s must not fabricate a sidecar client", kind)
+		}
+	}
+}
+
+// TestVibeClientFromConfigLoadsTheBundlePins the TF_VIBE_BUNDLE path:
+// id_token + tenant pair arrive as one JSON bundle.
+func TestVibeClientFromConfigLoadsTheBundle(t *testing.T) {
+	t.Setenv("TF_VIBE_BUNDLE", `{"id_token":"signed","org_id":"org-1","workspace_id":"ws-1"}`)
+	provider := providers.ProviderConfig{Platform: "vibe", Kind: "vibe-native"}
+	client := vibeClientFromConfig(&provider)
+	if client == nil || client.Account.IDToken != "signed" ||
+		client.Account.OrgID != "org-1" || client.Account.WorkspaceID != "ws-1" {
+		t.Fatalf("account: %+v", client.Account)
+	}
+}
+
+// TestCodeartsClientFromConfigLoadsTheAKSKBundle pins the
+// TF_CODEARTS_BUNDLE path.
+func TestCodeartsClientFromConfigLoadsTheAKSKBundle(t *testing.T) {
+	t.Setenv("TF_CODEARTS_BUNDLE", `{"access_key":"ak","secret_key":"sk","security_token":"st"}`)
+	provider := providers.ProviderConfig{Platform: "codearts", Kind: "codearts-native"}
+	client := codeartsClientFromConfig(&provider)
+	if client == nil || client.Account.AccessKey != "ak" ||
+		client.Account.SecretKey != "sk" || client.Account.SecurityToken != "st" {
+		t.Fatalf("account: %+v", client.Account)
+	}
+}

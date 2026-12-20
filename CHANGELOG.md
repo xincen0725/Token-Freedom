@@ -3,6 +3,13 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-21 —— P6 第十片：五 kind service native 分派
+
+- Forward 接上 vibe/codearts/grok 三条直连分支（共五 native kind）。
+- 凭据经 env bundle：TF_VIBE_BUNDLE（id_token+双 tenant）、
+  TF_CODEARTS_BUNDLE（AKSK）、TF_GROK_BUNDLE（access+身份组），不
+  落配置。
+
 ## 2026-12-21 —— P6 第九片：vibe/codearts 直连客户端 + 双复核
 
 - vibe：POST api.mistral.ai/v1/chat/completions，id_token bearer +

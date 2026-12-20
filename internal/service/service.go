@@ -5,13 +5,17 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/xincen0725/token-freedom/internal/adapters/codearts"
+	"github.com/xincen0725/token-freedom/internal/adapters/grok"
 	"github.com/xincen0725/token-freedom/internal/adapters/qoder"
+	"github.com/xincen0725/token-freedom/internal/adapters/vibe"
 	"github.com/xincen0725/token-freedom/internal/adapters/zcode"
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
@@ -145,6 +149,15 @@ func (r *Registry) Forward(
 	if provider.Kind == "qoder-native" {
 		return r.forwardQoder(parsed, provider, model, writer, out)
 	}
+	if provider.Kind == "vibe-native" {
+		return r.forwardVibe(parsed, provider, model, writer, out)
+	}
+	if provider.Kind == "codearts-native" {
+		return r.forwardCodearts(parsed, provider, model, writer, out)
+	}
+	if provider.Kind == "grok-native" {
+		return r.forwardGrok(parsed, provider, model, writer, out)
+	}
 	if client == nil {
 		return 0, ErrNoRoute
 	}
@@ -215,6 +228,123 @@ func qoderClientFromConfig(provider *providers.ProviderConfig) *qoder.Client {
 		Account: qoder.CosyAccount{AccessToken: token, RefreshToken: token},
 		Catalog: qoder.LoadCatalog(""),
 	}
+}
+
+// forwardVibe streams through the direct vibe client. The Account's
+// tenant pair and id_token arrive from the provider env keys bundled as
+// TF_VIBE_BUNDLE (json: {"id_token","org_id","workspace_id"}); a bare
+// api key fallback keeps the smoke path runnable.
+func (r *Registry) forwardVibe(
+	parsed contracts.CanonicalRequest,
+	provider *providers.ProviderConfig,
+	model string,
+	writer *render.ChatStreamWriter,
+	out func(string) error,
+) (int, error) {
+	emit := func(event contracts.CanonicalEvent) error {
+		frames := writer.Feed(event, model)
+		return out(joinFrames(frames))
+	}
+	client := vibeClientFromConfig(provider)
+	if upstreamErr := client.Stream(parsed, emit); upstreamErr != nil {
+		return upstreamErr.Status, upstreamErr
+	}
+	return 0, out(joinFrames(writer.Close(model)))
+}
+
+func vibeClientFromConfig(provider *providers.ProviderConfig) *vibe.Client {
+	account := vibe.Account{}
+	if bundle := os.Getenv("TF_VIBE_BUNDLE"); bundle != "" {
+		var doc map[string]string
+		if json.Unmarshal([]byte(bundle), &doc) == nil {
+			account.IDToken = doc["id_token"]
+			if account.IDToken == "" {
+				account.IDToken = doc["access_token"]
+			}
+			account.OrgID = doc["org_id"]
+			account.WorkspaceID = doc["workspace_id"]
+		}
+	}
+	if account.IDToken == "" {
+		if keys := provider.EnvAPIKeys(); len(keys) > 0 {
+			account.IDToken = keys[0]
+		}
+	}
+	account.Enabled = true
+	return &vibe.Client{Account: account}
+}
+
+// forwardCodearts streams through the direct codearts client. The
+// AKSK arrive from TF_CODEARTS_BUNDLE (json access_key/secret_key/
+// security_token).
+func (r *Registry) forwardCodearts(
+	parsed contracts.CanonicalRequest,
+	provider *providers.ProviderConfig,
+	model string,
+	writer *render.ChatStreamWriter,
+	out func(string) error,
+) (int, error) {
+	emit := func(event contracts.CanonicalEvent) error {
+		frames := writer.Feed(event, model)
+		return out(joinFrames(frames))
+	}
+	client := codeartsClientFromConfig(provider)
+	if upstreamErr := client.Stream(parsed, emit); upstreamErr != nil {
+		return upstreamErr.Status, upstreamErr
+	}
+	return 0, out(joinFrames(writer.Close(model)))
+}
+
+func codeartsClientFromConfig(provider *providers.ProviderConfig) *codearts.Client {
+	account := codearts.Account{}
+	if bundle := os.Getenv("TF_CODEARTS_BUNDLE"); bundle != "" {
+		var doc map[string]string
+		if json.Unmarshal([]byte(bundle), &doc) == nil {
+			account.AccessKey = doc["access_key"]
+			account.SecretKey = doc["secret_key"]
+			account.SecurityToken = doc["security_token"]
+		}
+	}
+	return &codearts.Client{Account: account}
+}
+
+// forwardGrok streams through the direct grok client. The account rails
+// on TF_GROK_BUNDLE (json {"access_token","user_id","team_id","agent_id"}).
+func (r *Registry) forwardGrok(
+	parsed contracts.CanonicalRequest,
+	provider *providers.ProviderConfig,
+	model string,
+	writer *render.ChatStreamWriter,
+	out func(string) error,
+) (int, error) {
+	emit := func(event contracts.CanonicalEvent) error {
+		frames := writer.Feed(event, model)
+		return out(joinFrames(frames))
+	}
+	client := grokClientFromConfig(provider)
+	if upstreamErr := client.Stream(parsed, emit); upstreamErr != nil {
+		return upstreamErr.Status, upstreamErr
+	}
+	return 0, out(joinFrames(writer.Close(model)))
+}
+
+func grokClientFromConfig(provider *providers.ProviderConfig) *grok.Client {
+	account := grok.Account{}
+	if bundle := os.Getenv("TF_GROK_BUNDLE"); bundle != "" {
+		var doc map[string]string
+		if json.Unmarshal([]byte(bundle), &doc) == nil {
+			account.AccessToken = doc["access_token"]
+			account.UserID = doc["user_id"]
+			account.TeamID = doc["team_id"]
+			account.AgentID = doc["agent_id"]
+		}
+	}
+	if account.AccessToken == "" {
+		if keys := provider.EnvAPIKeys(); len(keys) > 0 {
+			account.AccessToken = keys[0]
+		}
+	}
+	return &grok.Client{Account: account}
 }
 
 // zcodeClientFromConfig builds a direct zcode client from the resolved
