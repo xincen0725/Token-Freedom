@@ -3,6 +3,17 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-21 —— P6 第六片：vibe/grok/codearts transport 面
+
+- grok：14 头指纹（token-auth 枚举值）、/responses 客户端、429 补
+  Retry-After 20s。旧测试 7 例照抄。
+- codearts：业务身份头（Agent-Type PromptCenter 必填）、稳定 session
+  id（并发三席）、stream 恒 true、reasoning effort 三档 + 钳制到已
+  声明档。旧测试 9 例照抄（常量已按旧真身校正）。
+- vibe：id_token 做 Bearer（非 access）、双 tenant 头必填、metadata
+  十三字段、tool_call_id 原样透传、parallel 只在有 tools 时发。旧
+  测试 8 例照抄。
+
 ## 2026-12-21 —— P6 第五片：qoder build_body + 目录 + 直连客户端 + 分派
 
 - `BuildBody`（模板 system/contents 图前文后/model_config 全键/
