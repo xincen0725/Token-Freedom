@@ -3,6 +3,14 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P5 首台 minimax：原生适配器纯函数面（golden 差分对齐）
+
+- 新增 `internal/adapters/minimax`：目录行展平、canonical→Anthropic
+  Messages body、SSE→canonical 事件三纯函数面。
+- thinking 开关三态 + forced_on 模型 off 自动升级 adaptive；
+  "null" 占位帧滤除；cache 用量加回；工具调用稠密索引映射。
+- 旧 venv 差分 5 面逐字段对齐（catalog/body×2/SSE 电池/error）。
+
 ## 2026-12-20 —— P4-c：direct sidecar 模式（新网关自己转发）
 
 - 新增 `internal/core/providers`：新网关自有 TOML 装载面
