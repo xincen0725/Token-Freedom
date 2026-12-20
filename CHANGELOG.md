@@ -3,6 +3,14 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P6 第二片：zcode 流驱动与直连客户端
+
+- `StreamDriver`：message_start usage 门、message_delta finish、
+  thinking 用量回填、上游空答 = upstream_empty_answer。
+- `Client.Stream()`：BuildBody → 指纹头 → POST Messages URL →
+  classify 错误包络 → SSE 帧喂驱动；HTTPTransport 16 MiB 上限。
+- 直连三例测试全绿（指纹双 key/系统三块/401=死凭证）。
+
 ## 2026-12-20 —— P6 第一片：zcode 直连 transport 面
 
 - 新增 `internal/adapters/zcode` transport：桌面指纹 22 头（x-api-key
