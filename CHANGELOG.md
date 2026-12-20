@@ -3,6 +3,17 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-21 —— P6 第七片：minimax/orca/workbuddy transport 面
+
+- minimax：12 头指纹（x-api-key 占位）、MessagesURL 实测路径
+  /mavis/api/v1/llm/v1/messages、307 区域重定向说明、class 键控重试。
+- orca：SplitPrompt 围墙三件套、ACP 信封手拼保序紧凑 JSON、
+  input.id 裸 uuid、historyMessages 恒空、桌面 20 字段 setting、
+  桥接工具发布。旧 5 例照抄 + 4 例补钉全绿。
+- workbuddy：30 头指纹（realm 分流 X-Client-Product、追踪三载体同
+  trace、故意不发 X-Device-Token/acp-connection-id）、会话键派生
+  conversation id。旧 4 例照抄 + 2 例补钉全绿。
+
 ## 2026-12-21 —— P6 第六片：vibe/grok/codearts transport 面
 
 - grok：14 头指纹（token-auth 枚举值）、/responses 客户端、429 补
