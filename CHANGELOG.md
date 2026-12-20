@@ -3,6 +3,15 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P5 第六、七台 vibe + codearts：凭证与签名面
+
+- 新增 `internal/adapters/vibe`：token 过期恢复、PKCE、粘贴回调解析、
+  JWT claims、bundle 三包裹解裹、Electron 密文检出、账号字段回填；
+  差分 9 组全对齐。
+- 新增 `internal/adapters/codearts`：SDK-HMAC-SHA256 请求签名（强尾
+  斜杠）+ ES256 DPoP 证明（纯 stdlib，跨语言验签对拍）。
+- minimax CatalogRows 行序确定性修复（map 迭代随机 → modelID 排序）。
+
 ## 2026-12-20 —— P5 第五台 grok：/responses 体与 SSE 映射（构造电池差分）
 
 - 新增 `internal/adapters/grok`：canonical→/responses 体

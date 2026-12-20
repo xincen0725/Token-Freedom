@@ -1,10 +1,12 @@
 package minimax
 
 import (
-	"encoding/json"
+	"sort"
 
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 )
+
+var _ = contracts.CanonicalEvent{}
 
 // CatalogRows flattens providers[].config.models (a map keyed by id) into
 // console catalogue rows (legacy _catalog_rows): capabilities block from
@@ -32,8 +34,15 @@ func CatalogRows(payload map[string]any) []map[string]any {
 		if providerID == "" {
 			providerID = "minimax"
 		}
-		for modelID, entryRaw := range models {
-			entry, ok := entryRaw.(map[string]any)
+		// The legacy dict holds insertion order; Go maps do not, so the
+		// model ids walk sorted for a deterministic row order.
+		modelIDs := make([]string, 0, len(models))
+		for modelID := range models {
+			modelIDs = append(modelIDs, modelID)
+		}
+		sort.Strings(modelIDs)
+		for _, modelID := range modelIDs {
+			entry, ok := models[modelID].(map[string]any)
 			if !ok {
 				continue
 			}
@@ -148,6 +157,3 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
-
-var _ = json.Marshal
-var _ = contracts.CanonicalEvent{}
