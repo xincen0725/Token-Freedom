@@ -3,6 +3,13 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P5 第五台 grok：/responses 体与 SSE 映射（构造电池差分）
+
+- 新增 `internal/adapters/grok`：canonical→/responses 体
+  （include_usage 强制、max_output_tokens 拼写、effort 封顶 xhigh）、
+  图 input_image 字符串 URL、SSE 事件映射、usage 双 details 桶；
+  构造电池 7 组差分全对齐。golden 样本待补录。
+
 ## 2026-12-20 —— P5 第四台 zcode：令牌估计 / 消息配对修复 / 事件映射
 
 - 新增 `internal/adapters/zcode`：WorkBuddy 公式估计器、本地图片
