@@ -52,6 +52,37 @@ func Encode(plain []byte) string {
 	return string(out)
 }
 
+// Decode reverses Encode: custom alphabet back, reorder head/middle/tail
+// segments to standard base64 order, then standard decode. Padded by the
+// upstream for non-canonical lengths.
+func Decode(encoded string) string {
+	table := qoderEncodeTable
+	var standard [256]byte
+	for index := range standard {
+		standard[index] = byte(255)
+	}
+	for index := 0; index < len(table); index++ {
+		standard[table[index]] = byte(index)
+	}
+	rearranged := make([]byte, len(encoded))
+	for index := 0; index < len(encoded); index++ {
+		value := standard[encoded[index]]
+		if value == 255 {
+			return ""
+		}
+		rearranged[index] = value
+	}
+	n := len(rearranged)
+	a := n / 3
+	// std was [head][middle][tail]; rearranged stored [tail][middle][head].
+	std := string(rearranged[n-a:]) + string(rearranged[a:n-a]) + string(rearranged[:a])
+	raw, err := base64.StdEncoding.DecodeString(std)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
 // DeriveID builds the stable per-account device id in UUIDv4 shape
 // (official machineId form): md5(salt:uid), version + variant nibbles.
 func DeriveID(uid, salt string) string {

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xincen0725/token-freedom/internal/adapters/qoder"
 	"github.com/xincen0725/token-freedom/internal/adapters/zcode"
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
@@ -135,10 +136,14 @@ func (r *Registry) Forward(
 		frames := writer.Feed(event, model)
 		return out(joinFrames(frames))
 	}
-	// Native dispatch: zcode-native speaks the upstream directly; the
-	// sidecar client never sees it and Start never fabricates one.
+	// Native dispatch: zcode-native and qoder-native speak the upstream
+	// directly; the sidecar client never sees them and Start never
+	// fabricates one.
 	if provider.Kind == "zcode-native" {
 		return r.forwardZcode(parsed, provider, model, writer, out)
+	}
+	if provider.Kind == "qoder-native" {
+		return r.forwardQoder(parsed, provider, model, writer, out)
 	}
 	if client == nil {
 		return 0, ErrNoRoute
@@ -173,6 +178,43 @@ func (r *Registry) forwardZcode(
 		return upstreamErr.Status, upstreamErr
 	}
 	return 0, out(joinFrames(writer.Close(model)))
+}
+
+// forwardQoder rebuilds the direct qoder client from the provider
+// config: account comes from the provider env keys, the catalogue from
+// the local asset. Account-scoped fields (organizations, tokens) are the
+// account-pool slice; this cut runs with the env credential only.
+func (r *Registry) forwardQoder(
+	parsed contracts.CanonicalRequest,
+	provider *providers.ProviderConfig,
+	model string,
+	writer *render.ChatStreamWriter,
+	out func(string) error,
+) (int, error) {
+	emit := func(event contracts.CanonicalEvent) error {
+		frames := writer.Feed(event, model)
+		return out(joinFrames(frames))
+	}
+	client := qoderClientFromConfig(provider)
+	if upstreamErr := client.Stream(parsed, emit); upstreamErr != nil {
+		return upstreamErr.Status, upstreamErr
+	}
+	return 0, out(joinFrames(writer.Close(model)))
+}
+
+// qoderClientFromConfig builds the direct client: token for the account
+// (api_key_env), the merged catalogue from the local asset (the shipped
+// snapshot only — the account-pool dynamic layers land with the pool).
+func qoderClientFromConfig(provider *providers.ProviderConfig) *qoder.Client {
+	token := ""
+	if keys := provider.EnvAPIKeys(); len(keys) > 0 {
+		token = keys[0]
+	}
+	return &qoder.Client{
+		BaseURL: provider.BaseURL,
+		Account: qoder.CosyAccount{AccessToken: token, RefreshToken: token},
+		Catalog: qoder.LoadCatalog(""),
+	}
 }
 
 // zcodeClientFromConfig builds a direct zcode client from the resolved

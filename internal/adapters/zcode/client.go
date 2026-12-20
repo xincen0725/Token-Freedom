@@ -13,7 +13,9 @@ import (
 	"github.com/xincen0725/token-freedom/internal/core/promptkit"
 )
 
-// UpstreamError is one classified zcode failure with its own envelope.
+// UpstreamError is one classified upstream failure with its own
+// envelope. qoder aliases this type so the dispatch layer surfaces both
+// platforms through one shape.
 type UpstreamError struct {
 	Status    int
 	Code      string
@@ -30,7 +32,7 @@ func (e *UpstreamError) Error() string {
 	if e.Cause != nil {
 		return e.Cause.Error()
 	}
-	return "zcode upstream error"
+	return "upstream error"
 }
 
 // HTTPStatus exposes the typed status the dispatch layer surfaces.

@@ -3,6 +3,18 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-21 —— P6 第五片：qoder build_body + 目录 + 直连客户端 + 分派
+
+- `BuildBody`（模板 system/contents 图前文后/model_config 全键/
+  chat_context 双写/stream_options 含 usage）与 `ModelKeyFor`
+  （display 先、key 后、大小写不敏感、默认兜底）。
+- `LoadCatalog` 三层合并（快照→accounts 缓存→upstream）、IDE 文案
+  合并、工具消毒四规则（标识符名、object schema、strict false、
+  非法丢弃）。
+- 直连 `Client.Stream`：编码→COSY→400 队列分档（p3 重建、p4 风控
+  403 不等待）→信封事件环；错误包络统一 zcode 的 UpstreamError。
+- `qoder.Decode`（反向旋转）。旧 5 例 + cosy 3 例 + 直连 2 例全绿。
+
 ## 2026-12-21 —— P6 第四片：qoder COSY 签名会话 + 指纹头
 
 - `CosySession`：RSA-1024 包 AES-128 temp key、info 身份块 AES-CBC
