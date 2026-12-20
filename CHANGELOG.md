@@ -3,6 +3,15 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P5 收官 workbuddy：请求面（图像守卫 + 消息映射 + 目录行）
+
+- 新增 `internal/adapters/workbuddy`：client 前缀规则、纯文本模型
+  清单、图像三卫（后缀/常规文件/384K 内联上限 + 128MB 轮总额）、
+  file: 图内联 data:、28 字段目录行、UUIDv7 头部形；差分 11 组
+  全对齐。
+- **P5 全量完成**：minimax / orca / qoder / zcode / grok / vibe /
+  codearts / workbuddy 八台纯函数面全部落地。
+
 ## 2026-12-20 —— P5 第六、七台 vibe + codearts：凭证与签名面
 
 - 新增 `internal/adapters/vibe`：token 过期恢复、PKCE、粘贴回调解析、
