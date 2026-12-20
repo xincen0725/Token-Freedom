@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,6 +33,45 @@ func passthroughServer(t *testing.T, transport Transport) *Server {
 			LegacyBase: "http://127.0.0.1:8800",
 		},
 		Legacy: transport,
+	}
+}
+
+func TestPassthroughWithAPIKeysRefusesBadTokenBeforeForward(t *testing.T) {
+	stub := &stubTransport{}
+	srv := passthroughServer(t, stub)
+	srv.Config.APIKeys = []string{"sk-good"}
+	body := []byte(`{"model":"m1","messages":[{"role":"user","content":"hi"}]}`)
+	req := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer sk-wrong")
+	req.RemoteAddr = "127.0.0.1:1"
+	recorder := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", recorder.Code)
+	}
+	if len(stub.calls) != 0 {
+		t.Fatal("bad token must not reach the legacy gateway")
+	}
+	if !strings.Contains(recorder.Body.String(), "invalid api key") {
+		t.Fatalf("envelope wrong: %s", recorder.Body.String())
+	}
+}
+
+func TestPassthroughWithAPIKeysAcceptsConfiguredToken(t *testing.T) {
+	stub := &stubTransport{}
+	srv := passthroughServer(t, stub)
+	srv.Config.APIKeys = []string{"sk-good"}
+	body := []byte(`{"model":"m1","messages":[{"role":"user","content":"hi"}]}`)
+	req := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer sk-good")
+	req.RemoteAddr = "127.0.0.1:1"
+	recorder := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body.String())
+	}
+	if len(stub.calls) != 1 {
+		t.Fatalf("forwarded %d, want 1", len(stub.calls))
 	}
 }
 

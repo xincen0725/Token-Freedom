@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xincen0725/token-freedom/internal/core/apikeys"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/modelcatalog"
@@ -34,6 +35,12 @@ type Config struct {
 	// shell (e.g. http://127.0.0.1:8800). Empty disables the /v1
 	// passthrough route: the shell must be switched on explicitly.
 	LegacyBase string
+	// APIKeys are the credentials the shell itself accepts (legacy
+	// require_api_key parity). Empty keeps the pass-through behaviour:
+	// the legacy gateway verifies the token it was forwarded. Non-empty
+	// turns the shell into the verifier: a bad token never reaches the
+	// legacy, and the envelope reads exactly what deps.py would answer.
+	APIKeys []string
 }
 
 // maxPassThroughBody bounds the validated request the shell forwards; the
@@ -90,6 +97,14 @@ func (s *Server) Handler() http.Handler {
 // gateway and stream the answer back unchanged. The old gateway remains the
 // only production truth; every byte of the reply is its reply.
 func (s *Server) handleChatCompletionsLegacy(w http.ResponseWriter, r *http.Request) {
+	if len(s.Config.APIKeys) > 0 {
+		if failure := apikeys.Check(
+			r.Header.Get("Authorization"), s.Config.APIKeys, true, isLoopback(r),
+		); failure != nil {
+			writeErr(w, failure.Status, failure.Message, failure.Typ, failure.Code)
+			return
+		}
+	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxPassThroughBody+1))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "request body unreadable", "invalid_request_error", "invalid_request")

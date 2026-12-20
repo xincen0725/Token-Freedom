@@ -3,6 +3,14 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P4-b：目录序列化面 + 透传壳 API key 校验面
+
+- 新增 `internal/core/catalogentry`：/v1/models 条目线序序列化
+  （6 固定字段 + 19 volunteered 键库），差分 vs 旧 venv 逐字段全对。
+- 新增 `internal/core/apikeys`：旧 require_api_key 最小面，含 loopback
+  开发模式与 401 信封逐字对齐。
+- 透传壳 `TF_API_KEYS`：未设放行旧网关自验，设后坏 token 401 零转发。
+
 ## 2026-12-20 —— P4-a 切流透传壳（旧网关不停，校验+镜像直达）
 
 - 新增 `POST /v1/chat/completions` 透传模式：请求体先经 Go 协议解析

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
@@ -73,10 +74,18 @@ func main() {
 		webDir = "web"
 	}
 	legacyBase := os.Getenv("TF_LEGACY_BASE")
+	apiKeys := []string{}
+	if raw := os.Getenv("TF_API_KEYS"); raw != "" {
+		for _, key := range strings.Split(raw, ",") {
+			if trimmed := strings.TrimSpace(key); trimmed != "" {
+				apiKeys = append(apiKeys, trimmed)
+			}
+		}
+	}
 
 	srv := &httpd.Server{Config: httpd.Config{
 		ModelsDir: modelsDir, SettingsFile: settingsFile, WebDir: webDir,
-		LegacyBase: legacyBase,
+		LegacyBase: legacyBase, APIKeys: apiKeys,
 	}}
 	if settingsFile != "" {
 		srv.Settings = runtimesettings.New(settingsFile)
