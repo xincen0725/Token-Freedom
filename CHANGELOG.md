@@ -3,6 +3,16 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P6 第一片：zcode 直连 transport 面
+
+- 新增 `internal/adapters/zcode` transport：桌面指纹 22 头（x-api-key
+  与 authorization 同 token）、system 三段官方前缀 + 客户端文本拼
+  末块、metadata.user_id 紧凑 JSON、目录行解析。
+- 新增 `internal/core/promptkit`（四桶排序/前缀分块/缓存贴片）与
+  `internal/core/toolchoice`（跨协议 tool_choice 映射）。
+- 本地资产 `_internal/platform-assets/zcode_{system,catalog}.json`
+  （不入仓）；差分 vs 旧真身全过。
+
 ## 2026-12-20 —— 收编旧库录制 golden 样本：五台 100% 逐事件回放门禁
 
 - 新增 `internal/golden`：旧 `scripts/golden.py` 三条重放路径的端口
