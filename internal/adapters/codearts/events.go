@@ -186,7 +186,16 @@ func (d *Driver) Feed(text string) []contracts.CanonicalEvent {
 		d.buffer = d.buffer[blank+2:]
 		for _, event := range EventsFromSSE(block) {
 			if event.Type == contracts.EventTypeDone || event.Type == contracts.EventTypeError {
-				d.terminated = true
+				// The finish reason is authoritative: a [DONE] sentinel
+				// that arrives in its own block after one must not close
+				// the renderer twice.
+				if d.terminated {
+					if event.Type == contracts.EventTypeDone {
+						continue
+					}
+				} else {
+					d.terminated = true
+				}
 			}
 			events = append(events, event)
 		}

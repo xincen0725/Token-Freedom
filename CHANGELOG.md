@@ -3,6 +3,15 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-21 —— P6 第九片：vibe/codearts 直连客户端 + 双复核
+
+- vibe：POST api.mistral.ai/v1/chat/completions，id_token bearer +
+  双 tenant 头；401 Typed。
+- codearts：明文 OpenAI body + SDK-HMAC-SHA256 签名 + 业务身份头；
+  403 TM Typed。
+- 三 Driver 统一「每流一次 terminator」判据（修自己造的跨块双 done）。
+- kiro classify 码表对照旧 603-647 逐行一致。
+
 ## 2026-12-21 —— P6 第八片：grok/vibe/codearts 流驱动收尾
 
 - grok：ToolSeats 席位表（上游 output_index + reasoning 槽 → 密集

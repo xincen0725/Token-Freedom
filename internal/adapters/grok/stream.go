@@ -66,7 +66,15 @@ func (d *Driver) Feed(text string) []contracts.CanonicalEvent {
 		d.buffer = d.buffer[blank+2:]
 		for _, event := range EventsFromSSE(block) {
 			if event.Type == contracts.EventTypeDone || event.Type == contracts.EventTypeError {
-				d.terminated = true
+				// One terminator per stream: a [DONE] sentinel after a
+				// completed frame must not close the renderer twice.
+				if d.terminated {
+					if event.Type == contracts.EventTypeDone {
+						continue
+					}
+				} else {
+					d.terminated = true
+				}
 			}
 			events = append(events, d.Seats.Renumber(event))
 		}
