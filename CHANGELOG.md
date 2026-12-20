@@ -3,6 +3,14 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-21 —— P7 第一片：trae 复核通过 + 共用续期模块
+
+- trae 纯函数面复核：SECRET/HOST/版本/设备对/29 头逐字段与旧真身
+  一致，无改动。
+- 新增 `internal/core/renewal`：终态/瞬态词汇（瞬态胜终态）、
+  600s 裁决冷却、revoked 时间戳周期、网关侧 verdict 库原子落盘、
+  NeedsAttention 门控。旧 6 例全绿。
+
 ## 2026-12-21 —— P6 第十片：五 kind service native 分派
 
 - Forward 接上 vibe/codearts/grok 三条直连分支（共五 native kind）。
