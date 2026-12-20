@@ -3,6 +3,13 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P5 第四台 zcode：令牌估计 / 消息配对修复 / 事件映射
+
+- 新增 `internal/adapters/zcode`：WorkBuddy 公式估计器、本地图片
+  base64 化、Anthropic 消息转换 + 配对修复、工具 64/1024 截断、
+  refusal→content_filter、SSE 事件映射（不含 done 聚合）；差分 9 组
+  全对齐。
+
 ## 2026-12-20 —— P5 第三台 qoder：定制 Base64 / 设备身份 / envelope 与队列信号
 
 - 新增 `internal/adapters/qoder`：定制 Base64（旋转+字母表）、五项稳定
