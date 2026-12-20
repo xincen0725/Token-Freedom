@@ -3,6 +3,13 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-20 —— P5 第二台 orca：协议层 + 事件主路径（envelope 拆解家族）
+
+- 新增 `internal/orca2api`：envelope 拆解/选择/剥离、占位符判定、
+  括号平衡扫描、RenderAnswer ask 去重、token 估计；差分 6 组全对齐。
+- 新增 `internal/adapters/orca`：DSML 解析、Claude-tag 过滤器、
+  events→canonical 纯文本路径。
+
 ## 2026-12-20 —— P5 首台 minimax：原生适配器纯函数面（golden 差分对齐）
 
 - 新增 `internal/adapters/minimax`：目录行展平、canonical→Anthropic
