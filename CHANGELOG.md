@@ -3,6 +3,16 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-21 —— P6 第八片：grok/vibe/codearts 流驱动收尾
+
+- grok：ToolSeats 席位表（上游 output_index + reasoning 槽 → 密集
+  0 基）+ Driver 空行分块/尾部冲刷/done 兜底。
+- vibe：ParseUsage 保留 cached_tokens 分价，service_tier→
+  usage_cluster；数组 content + nested thinking 解包；[DONE]/
+  finish_reason 双终止一次 done。
+- codearts：error_code 假 [DONE] 终结符 → error+done("error")；
+  usage-only 块；finish 权威收口。
+
 ## 2026-12-21 —— P6 第七片：minimax/orca/workbuddy transport 面
 
 - minimax：12 头指纹（x-api-key 占位）、MessagesURL 实测路径
