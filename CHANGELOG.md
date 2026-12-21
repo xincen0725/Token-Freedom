@@ -3,6 +3,12 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-22 —— P7 第四片：grok console 状态与选池
+
+- StatusOf 全序（revoked 先于 token 检查、quota 独立档、过期可续=
+  ready）、CardDetail vendor 原话五档、Pick 游标轮转 + 全墙带最早
+  重开（429）。旧 4 例照抄全绿。
+
 ## 2026-12-22 —— P7 第三片：grok login 链路
 
 - authorize URL 全参（PKCE S256、grok-cli:access scopes、
