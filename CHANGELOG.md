@@ -3,6 +3,13 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-22 —— P7 第五片：minimax 签名器与 token 响应面
+
+- SignHeaders 捕获配方（yy 全路径覆盖、x-signature 秒级）、手写
+  quote(safe="") 编码、GET/POST body 哨兵分法。
+- PKCE S256、device/token/refresh 三表单、ApplyTokenResponse 只轮换
+  已签发。旧 6 例照抄全绿。
+
 ## 2026-12-22 —— P7 第四片：grok console 状态与选池
 
 - StatusOf 全序（revoked 先于 token 检查、quota 独立档、过期可续=

@@ -16,11 +16,13 @@ const (
 
 // Account is the credential surface the wire path needs.
 type Account struct {
-	UID         string
-	AccessToken string
-	AgentBase   string
-	Nickname    string
-	Enabled     bool
+	UID          string
+	AccessToken  string
+	RefreshToken string
+	ExpiresAt    float64
+	AgentBase    string
+	Nickname     string
+	Enabled      bool
 }
 
 // Headers rebuilds the captured header set, field for field.
