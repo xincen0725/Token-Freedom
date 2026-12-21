@@ -3,6 +3,12 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-22 —— P7 第十二片：zcode 账号装载与 cookie jar
+
+- AccountRecord 9 字段 + 毫秒 expiry 回退 + JWT claims 兜底；
+  单文件/目录双载；cookie jar 两形态只留 z.ai 域；FindAccount 唯一
+  前缀。旧 6 例照抄全绿。
+
 ## 2026-12-22 —— P7 第十一片：qoder 签到与机器身份链
 
 - 身份三级链（env→文件→runtime-info 组件）、cosy-machine* 只在
