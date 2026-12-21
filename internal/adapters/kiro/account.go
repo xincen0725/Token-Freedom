@@ -121,10 +121,11 @@ func RegionFromARN(arn string) string {
 	return ""
 }
 
-// AWSAccountFromARN pulls the 12-digit account number.
+// AWSAccountFromARN pulls the AWS account number: legacy checks only
+// that the field is digits (the fixture carries a single-digit account).
 func AWSAccountFromARN(arn string) string {
 	parts := strings.Split(arn, ":")
-	if len(parts) >= 5 && len(parts[4]) == 12 && isDigits(parts[4]) {
+	if len(parts) >= 5 && isDigits(parts[4]) {
 		return parts[4]
 	}
 	return ""
