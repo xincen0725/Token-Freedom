@@ -274,6 +274,77 @@ func SaveRecord(account *AccountRecord, directory string) (string, error) {
 	return target, nil
 }
 
+// ImportError is the account-admin failure for a bad paste.
+type ImportError struct {
+	Message string
+}
+
+func (e *ImportError) Error() string { return e.Message }
+
+// ImportAccount accepts either the client's auth.json wrapper
+// ({"records": {...}}) or a flat {accessToken, refreshToken, ...} — the
+// console's export shape, so one account can move between machines
+// without installing the client.
+func ImportAccount(payload map[string]any, directory, defaultSite string) (AccountRecord, string, error) {
+	data := payload
+	record := payload
+	if records, ok := payload["records"].(map[string]any); ok {
+		if len(records) > 0 {
+			for _, value := range records {
+				if first, ok := value.(map[string]any); ok {
+					record = first
+					break
+				}
+			}
+		}
+	}
+	access := strings.TrimSpace(firstNonEmpty(
+		stringOfValue(record["accessToken"]), stringOfValue(record["access_token"]),
+	))
+	if access == "" {
+		return AccountRecord{}, "", &ImportError{Message: "缺少 accessToken"}
+	}
+	site := firstNonEmpty(stringOfValue(record["site"]), stringOfValue(data["site"]), defaultSite)
+	if site == "" {
+		site = "en"
+	}
+	realID := firstNonEmpty(stringOfValue(data["realUserId"]), stringOfValue(record["realUserId"]))
+	uid := ""
+	if realID != "" {
+		uid = fmt.Sprintf("mcode-%s-%s", site, realID)
+	} else {
+		uid = fmt.Sprintf("mcode-%s-%d", site, time.Now().Unix())
+	}
+	label := firstNonEmpty(stringOfValue(record["label"]), stringOfValue(data["label"]))
+	if label == "" {
+		label = uid
+	}
+	expiresAt := 0.0
+	if ms, ok := numberOf(record["expiresAtMs"]); ok {
+		expiresAt = ms / 1000.0
+	} else if seconds, ok := numberOf(record["expires_at"]); ok {
+		expiresAt = seconds
+	}
+	account := AccountRecord{
+		UID:          uid,
+		Label:        label,
+		Site:         site,
+		Region:       site,
+		AccessToken:  access,
+		RefreshToken: firstNonEmpty(stringOfValue(record["refreshToken"]), stringOfValue(record["refresh_token"])),
+		ExpiresAt:    expiresAt,
+		EgressID:     firstNonEmpty(stringOfValue(data["egress_id"]), stringOfValue(data["egressId"])),
+		Proxy:        stringOfValue(data["proxy"]),
+		RealUserID:   realID,
+		Enabled:      true,
+	}
+	path, err := SaveRecord(&account, directory)
+	if err != nil {
+		return AccountRecord{}, "", err
+	}
+	return account, path, nil
+}
+
 // refreshLocks is one lock per account uid, for the rotating refresh
 // token. Two call sites (chat path and quota read) live in different
 // objects but must not renew the same account at the same time.

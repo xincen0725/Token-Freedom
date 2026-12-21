@@ -3,6 +3,11 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-22 —— P7 第七片：minimax 导入链
+
+- 两种形态（auth.json wrapper / console 导出扁平）、缺 accessToken
+  即拒、realUserId 优先账本键、无 id 时间戳 uid。
+
 ## 2026-12-22 —— P7 第六片：minimax 账号记录与续期锁
 
 - 11 键扁平落盘、realUserId 账本键优先、装载即收养上游 id、
