@@ -20,7 +20,8 @@ const (
 	IDEUserAgent  = "codearts/" + IDEVersion
 )
 
-// Account is the credential surface the wire path needs.
+// Account is the credential surface: the STS AK/SK triple plus the
+// refresh credential that mints the next one.
 type Account struct {
 	AccountID     string
 	AccessKey     string
@@ -28,11 +29,25 @@ type Account struct {
 	SecurityToken string
 	ExpiresAt     float64
 	RefreshToken  string
+	PKCEVerifier  string
 	DomainID      string
 	Label         string
 	Enabled       bool
 	Proxy         string
 	EgressID      string
+	LastSeen      float64
+	Quota         map[string]any
+	UserName      string
+	// RefreshRevoked: the STS said the refresh token is dead
+	// (STS5.1806 / STS5.1804 / invalid_grant). Recorded rather than
+	// inferred — a revoked token is a non-empty string, so "has a
+	// refresh token" stays true forever and the card kept promising
+	// renewal for a credential that could not renew.
+	RefreshRevoked bool
+	RefreshError   string
+	// HasDpop reports whether the bound DPoP key pair is present. The
+	// key itself lives in the state file, not in this record.
+	HasDpop bool
 }
 
 // IdentityHeaders rebuilds the business headers the edge requires.
