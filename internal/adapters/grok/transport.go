@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xincen0725/token-freedom/internal/adapters/zcode"
@@ -46,6 +47,32 @@ type Account struct {
 	TurnIndex      *int
 	EgressID       string
 	Proxy          string
+	// Quota snapshot plus its wall (console card).
+	Quota map[string]any
+	// Revocation verdict, persisted: an event the issuer told us once.
+	RefreshRevoked   bool
+	RefreshRevokedAt float64
+	RefreshError     string
+	// Rolling free-usage wall stamp, persisted so a restart does not
+	// re-serve an account whose window is still spent. Not
+	// refresh-related; kept beside the verdict in state.
+	QuotaPausedUntil float64
+	// Non-persisted single-flight bookkeeping: the last attempt stamp
+	// (cooldown) and the token value that attempt spent (adopt check).
+	RefreshAttemptAt float64
+	RefreshTried     string
+	// Per-account refresh lock: the token rotates, so a second exchange
+	// holding the same value gets invalid_grant and the account is gone.
+	refreshMu *refreshLock
+}
+
+type refreshLock struct{ sync.Mutex }
+
+func (a *Account) lock() *refreshLock {
+	if a.refreshMu == nil {
+		a.refreshMu = &refreshLock{}
+	}
+	return a.refreshMu
 }
 
 // Headers rebuilds the cli-chat-proxy fingerprint. The token-auth value
