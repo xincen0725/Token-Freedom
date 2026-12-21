@@ -2,8 +2,18 @@ package qoder
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+)
+
+// IDE dynamic text constants (the desktop client refreshes every 15
+// minutes; the cache keeps descriptions across restarts).
+const (
+	IDETextPath    = "/ide-text/latest?namespace=qoder-ide"
+	IDETextTTLSecs = 900
+	IDETextFile    = "ide-text-cache.json"
 )
 
 // ParseIDEText reads the dynamic locale table the desktop client caches:
@@ -69,6 +79,23 @@ func MergeIDEText(catalog map[string]map[string]any, texts map[string]string) ma
 		out[key] = enriched
 	}
 	return out
+}
+
+// LoadIDEText reads the cached dynamic text, if a fetch ever succeeded.
+// A corrupt cache reads empty, never fatal.
+func LoadIDEText(dataDir string) map[string]string {
+	if dataDir == "" {
+		return map[string]string{}
+	}
+	raw, err := os.ReadFile(filepath.Join(dataDir, IDETextFile))
+	if err != nil {
+		return map[string]string{}
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil {
+		return map[string]string{}
+	}
+	return ParseIDEText(doc)
 }
 
 // ParseUpstreamCatalog keeps the is_vl flag and merges every category —
