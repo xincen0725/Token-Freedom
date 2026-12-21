@@ -3,6 +3,13 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-22 —— P7 第六片：minimax 账号记录与续期锁
+
+- 11 键扁平落盘、realUserId 账本键优先、装载即收养上游 id、
+  双文件保留。
+- EnsureFresh per-uid 锁 + 锁内重查；终态即清空 refresh token；
+  invalid_request 非终态。旧 7 例照抄全绿。
+
 ## 2026-12-22 —— P7 第五片：minimax 签名器与 token 响应面
 
 - SignHeaders 捕获配方（yy 全路径覆盖、x-signature 秒级）、手写
