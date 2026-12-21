@@ -3,6 +3,12 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-22 —— P7 第九片：minimax 额度池整形
+
+- 十进制字符串金额保留小数、多池求和、total=granted 卡片约定、
+  早到期先排、expiring≤3 天、天数向上取整、cookie 窗报 reason 不
+  报 0。旧 9 例照抄全绿。
+
 ## 2026-12-22 —— P7 第八片：minimax 设备授权流
 
 - LoginStart/Poll：device code 校验、pending/slow_down 预期等待、
