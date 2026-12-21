@@ -3,6 +3,12 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-22 —— P7 第二十五片：qoder 设备授权与 PAT 兑换链
+
+- PKCE/机器 id 稳定/authorize url 全参数；epoch 四形状+bool 非时
+  戳；轮询 4xx 家族=pending、显式否认终态；PAT 只用一次、401
+  terminal 不死记超时。旧 11 例照抄全绿。
+
 ## 2026-12-22 —— P7 第二十四片：zcode 计费快照整形
 
 - console 契约 available/total/unit 钉、单位 tokens、0 剩余回退算
