@@ -89,13 +89,19 @@ type AccountFace struct {
 // request. It says nothing about floors or daily caps — those protect a
 // paid model's spend, and a free model spends nothing.
 func (a AccountFace) Ready() bool {
+	return a.ReadyAt(float64(timeNowSeconds()))
+}
+
+// ReadyAt is Ready at an explicit wall-clock instant (tests, and the
+// picker; the cooldown is compared against the same clock).
+func (a AccountFace) ReadyAt(now float64) bool {
 	if a.DisabledReason != "" || !a.Enabled || a.AccessToken == "" || a.Domain == "" {
 		return false
 	}
-	if a.ExpiresAt != 0 && a.ExpiresAt <= float64(timeNowSeconds()) {
+	if a.ExpiresAt != 0 && a.ExpiresAt <= now {
 		return false
 	}
-	if a.CooldownUntil > 0 && a.CooldownUntil > float64(timeNowSeconds()) {
+	if a.CooldownUntil > 0 && a.CooldownUntil > now {
 		return false
 	}
 	// A balance the meter already reported as empty is a wall this
