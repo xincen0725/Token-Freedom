@@ -40,6 +40,11 @@ type AccountFields struct {
 	// ModelQuota is the re-armed per-model window: model -> {percent,
 	// reset_at, reset_source}. Only instants the upstream stated are kept.
 	ModelQuota map[string]map[string]any
+	// CooldownUntil is the instant this account may serve again after a
+	// transitory park (rate window / 5xx). Zero means not parked.
+	CooldownUntil float64
+	// LastError is the last message the upstream said about this account.
+	LastError string
 }
 
 // accountEmail ports _account_email: the sidecar stores the email in
