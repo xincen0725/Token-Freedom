@@ -31,6 +31,15 @@ type AccountFields struct {
 	RefreshRevokedAt float64
 	QuotaRemaining   float64
 	QuotaKnown       bool
+	// DisabledReason is the persisted verdict a previous run wrote
+	// (banned: …). Empty means the account is not disabled by a verdict.
+	DisabledReason string
+	// ReserveCreditsOverride is the operator's per-account floor: nil =
+	// inherit, 0 = explicit drain-to-zero, positive = own floor.
+	ReserveCreditsOverride *float64
+	// ModelQuota is the re-armed per-model window: model -> {percent,
+	// reset_at, reset_source}. Only instants the upstream stated are kept.
+	ModelQuota map[string]map[string]any
 }
 
 // accountEmail ports _account_email: the sidecar stores the email in
@@ -152,6 +161,7 @@ type OverlayState struct {
 	Label                  string
 	EgressID               string
 	ReserveCreditsOverride *float64
+	ModelCaps              map[string]float64
 }
 
 // ApplyStateOverlay re-applies the operator's overlays onto one loaded
@@ -163,7 +173,7 @@ func ApplyStateOverlay(account *AccountFields, overlay OverlayState) {
 		if len(reason) > 200 {
 			reason = reason[:200]
 		}
-		_ = reason // the face carries disabled_reason separately in AccountFace
+		account.DisabledReason = reason
 		account.Enabled = false
 	}
 	if overlay.Enabled != nil {
@@ -175,6 +185,67 @@ func ApplyStateOverlay(account *AccountFields, overlay OverlayState) {
 	if overlay.EgressID != "" {
 		account.EgressID = overlay.EgressID
 	}
+	// The operator's floor: presence is the signal, so an explicit 0 ("let
+	// this one drain") must not be read as "unset".
+	if overlay.ReserveCreditsOverride != nil {
+		value := *overlay.ReserveCreditsOverride
+		account.ReserveCreditsOverride = &value
+	}
+	if len(overlay.ModelCaps) > 0 {
+		if account.ModelQuota == nil {
+			account.ModelQuota = map[string]map[string]any{}
+		}
+		for model, reset := range overlay.ModelCaps {
+			account.ModelQuota[model] = map[string]any{
+				"percent": 100, "reset_at": reset, "reset_source": "upstream",
+			}
+		}
+	}
+}
+
+// ApplyStoredState re-applies the gateway state file onto one loaded
+// account (legacy load_accounts lines 751-803). Bans, operator overrides
+// and model caps outlive the process; applying them at load means every
+// reader (startup, reload, tests) sees the same pool.
+func ApplyStoredState(account *AccountFields, entry map[string]any) {
+	if entry == nil {
+		return
+	}
+	overlay := OverlayState{}
+	if banned, ok := entry["banned"].(string); ok {
+		overlay.Banned = strings.TrimSpace(banned)
+	}
+	// Only an explicit false flips enabled; an absent key leaves the
+	// credential file's own choice alone.
+	if enabled, ok := entry["enabled"].(bool); ok && !enabled {
+		flag := false
+		overlay.Enabled = &flag
+	}
+	if label, ok := entry["label"].(string); ok {
+		overlay.Label = strings.TrimSpace(label)
+	}
+	if bound, ok := entry["egress_id"].(string); ok {
+		overlay.EgressID = strings.TrimSpace(bound)
+	}
+	if raw, present := entry["reserve_credits_override"]; present {
+		if value, ok := numberOfW(raw); ok {
+			overlay.ReserveCreditsOverride = &value
+		} else {
+			// An unreadable value leaves the account inheriting, exactly as
+			// the legacy float() failure path did.
+			overlay.ReserveCreditsOverride = nil
+		}
+	}
+	if caps, ok := entry["model_caps"].(map[string]any); ok {
+		overlay.ModelCaps = map[string]float64{}
+		for model, raw := range caps {
+			object, _ := raw.(map[string]any)
+			if reset := floatOfW(object["reset"]); reset > 0 {
+				overlay.ModelCaps[model] = reset
+			}
+		}
+	}
+	ApplyStateOverlay(account, overlay)
 }
 
 func stringOfW(value any) string {
