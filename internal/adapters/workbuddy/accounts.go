@@ -45,6 +45,18 @@ type AccountFields struct {
 	CooldownUntil float64
 	// LastError is the last message the upstream said about this account.
 	LastError string
+	// Guard fields pushed by ApplyGuards on every pick.
+	ReserveCredits      float64
+	NewSessionThreshold float64
+	Precheck            bool
+	MinEstimateCredits  float64
+	BalanceStaleHours   int
+	QuotaCheckedAt      float64
+	DayTokens           int
+	DayCredits          float64
+	// CreditPacks are the live packages RememberPacks kept: the picker's
+	// expiry-weight layer reads them directly.
+	CreditPacks []CreditPack
 }
 
 // accountEmail ports _account_email: the sidecar stores the email in

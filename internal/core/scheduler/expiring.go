@@ -315,32 +315,55 @@ func (c *ShareCap) Snapshot(now float64) map[string]int {
 // why the default ships off: a preference nobody asked for must not
 // silently reorder a working pool.
 func ExpiringOrder(accounts []ExpiryWeightedAccount, windowDays, capPercent, now float64, share *ShareCap) []ExpiryWeightedAccount {
-	usable := append([]ExpiryWeightedAccount{}, accounts...)
+	return ExpiringOrderBy(
+		accounts,
+		func(a ExpiryWeightedAccount) string { return a.UID },
+		func(a ExpiryWeightedAccount) []map[string]any { return a.CreditPacks },
+		windowDays, capPercent, now, share,
+	)
+}
+
+// ExpiringOrderBy is the generic form the adapters call: any item type with
+// a uid and a pack list, returned reordered by expiry weight.
+func ExpiringOrderBy[T any](
+	items []T,
+	uidOf func(T) string,
+	packsOf func(T) []map[string]any,
+	windowDays, capPercent, now float64,
+	share *ShareCap,
+) []T {
+	usable := append([]T{}, items...)
 	if windowDays <= 0 {
 		return usable
 	}
-	weights := WeightsFor(accounts, windowDays, now)
+	weighted := make([]ExpiryWeightedAccount, 0, len(items))
+	for _, item := range items {
+		weighted = append(weighted, ExpiryWeightedAccount{
+			UID: uidOf(item), CreditPacks: packsOf(item),
+		})
+	}
+	weights := WeightsFor(weighted, windowDays, now)
 	if len(weights) == 0 {
 		return usable
 	}
 	if capPercent > 0 && share != nil {
-		allowed := []ExpiryWeightedAccount{}
-		for _, account := range accounts {
-			_, weighted := weights[account.UID]
-			if !weighted || share.Allows(account.UID, capPercent, now) {
-				allowed = append(allowed, account)
+		allowed := []T{}
+		for _, item := range items {
+			_, isWeighted := weights[uidOf(item)]
+			if !isWeighted || share.Allows(uidOf(item), capPercent, now) {
+				allowed = append(allowed, item)
 			}
 		}
 		// Never let the cap empty the pool: if every weighted account is
 		// capped out, the unweighted ones still serve.
 		if len(allowed) == 0 {
-			for _, account := range accounts {
-				if _, weighted := weights[account.UID]; !weighted {
-					allowed = append(allowed, account)
+			for _, item := range items {
+				if _, isWeighted := weights[uidOf(item)]; !isWeighted {
+					allowed = append(allowed, item)
 				}
 			}
 			if len(allowed) == 0 {
-				allowed = accounts
+				allowed = items
 			}
 		}
 		usable = allowed
@@ -348,7 +371,7 @@ func ExpiringOrder(accounts []ExpiryWeightedAccount, windowDays, capPercent, now
 	// Highest weight first; stable within equal weights, so the rotation
 	// cursor still spreads traffic across equals.
 	sort.SliceStable(usable, func(i, j int) bool {
-		return weightOf(weights, usable[i].UID) > weightOf(weights, usable[j].UID)
+		return weightOf(weights, uidOf(usable[i])) > weightOf(weights, uidOf(usable[j]))
 	})
 	return usable
 }
