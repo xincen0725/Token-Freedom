@@ -210,11 +210,19 @@ func (a *Account) Fingerprint() string {
 	return RateFingerprint(seed)
 }
 
-// CookieHeader renders the cookie jar into one header value.
+// CookieHeader renders the cookie jar into one header value. Keys are
+// sorted: Python dicts preserve insertion order, Go maps do not, and a
+// header whose byte order changes per call is untestable and needlessly
+// unstable on the wire.
 func (a *Account) CookieHeader() string {
+	keys := make([]string, 0, len(a.Cookies))
+	for key := range a.Cookies {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
 	parts := []string{}
-	for key, value := range a.Cookies {
-		if value != "" {
+	for _, key := range keys {
+		if value := a.Cookies[key]; value != "" {
 			parts = append(parts, key+"="+value)
 		}
 	}
