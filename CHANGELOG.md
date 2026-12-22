@@ -3,6 +3,16 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-22 —— P8 第三片：双封装解包与 quota 池 HTTP 面
+
+- 两种上游封装（CGI data.Response / AI 网关 code+data）解包成一个形状；
+  非零网关码即使 HTTP 200 也判拒绝；CGI 支持顶层 Response，无封装原样
+  返回，非对象拒绝。
+- quota 两路：web 会话语义（cookie + x-csrfcode 空槽）与 OAuth bearer
+  语义（回退顺序 bearer 优先，uid 取自 token claim）；查询 action 必
+  须在 body。拒绝一律带原因而非抛错，读数不泄凭据。旧 6 例 + 11 例
+  全绿。
+
 ## 2026-12-22 —— P8 第二片：cookie 会话账号面与账号池
 
 - 账号指纹只认身份不认轮换凭据（sid/token/skey 等 13 键排除），上
