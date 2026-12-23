@@ -108,12 +108,12 @@ func AccountFaceOf(account AccountFields, now float64) AccountFace {
 // balance from being drained, and a free model drains nothing, so the floor
 // must not apply to it. Token caps are different — a free model still burns
 // the account's daily token allowance and the upstream's rate window.
-func blockedByGuards(account AccountFields, opts CandidateOptions, now, cost, held float64) string {
+func blockedByGuards(account AccountFields, opts CandidateOptions, now, cost, held float64, sessionBound bool) string {
 	face := AccountFaceOf(account, now)
 	if reason := face.BlocksModel(opts.Free, opts.TokenLimit, opts.CreditLimit); reason != "" {
 		return reason
 	}
-	return CreditBlocks(face, opts.Free, false, cost, held)
+	return CreditBlocks(face, opts.Free, sessionBound, cost, held)
 }
 
 // Candidates is the legacy _candidates: ready accounts in the order this
@@ -129,6 +129,13 @@ func blockedByGuards(account AccountFields, opts CandidateOptions, now, cost, he
 // empty list and decides whether that is "queue" or "no capacity".
 func (p *Picker) Candidates(accounts []AccountFields, opts CandidateOptions, now float64) []AccountFields {
 	skip := opts.Exclude
+	bound := map[string]bool{}
+	if opts.SessionKey != "" && p.affinity != nil {
+		key := scheduler.AffinityKey(opts.Platform, opts.Realm, opts.SessionKey)
+		for _, uid := range p.affinity.Recent(key) {
+			bound[uid] = true
+		}
+	}
 	usable := []AccountFields{}
 	for _, account := range accounts {
 		if skip[account.UID] {
@@ -149,7 +156,7 @@ func (p *Picker) Candidates(accounts []AccountFields, opts CandidateOptions, now
 		if account.ModelExhausted(opts.Model, now) {
 			continue
 		}
-		if blockedByGuards(account, opts, now, opts.Cost, 0) != "" {
+		if blockedByGuards(account, opts, now, opts.Cost, 0, bound[account.UID]) != "" {
 			continue
 		}
 		usable = append(usable, account)

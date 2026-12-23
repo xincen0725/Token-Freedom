@@ -57,6 +57,8 @@ type AccountFields struct {
 	// CreditPacks are the live packages RememberPacks kept: the picker's
 	// expiry-weight layer reads them directly.
 	CreditPacks []CreditPack
+	// RequestTimes is the per-account RPM window (monotonic timestamps).
+	RequestTimes []float64
 }
 
 // accountEmail ports _account_email: the sidecar stores the email in
