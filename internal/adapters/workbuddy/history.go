@@ -415,6 +415,10 @@ func isEmptyTextValue(value any) bool {
 	return false
 }
 
+// marshalNoEscape renders JSON the way Python's json.dumps(...,
+// ensure_ascii=False) does: unescaped HTML and the ", "/": " separators
+// (Go's encoder emits compact JSON, which would make a byte comparison
+// against the legacy transcript fail).
 func marshalNoEscape(value any) (string, error) {
 	buffer := &strings.Builder{}
 	encoder := json.NewEncoder(buffer)
@@ -422,7 +426,38 @@ func marshalNoEscape(value any) (string, error) {
 	if err := encoder.Encode(value); err != nil {
 		return "", err
 	}
-	return strings.TrimRight(buffer.String(), "\n"), nil
+	return pythonizeJSONText(strings.TrimRight(buffer.String(), "\n")), nil
+}
+
+func pythonizeJSONText(compact string) string {
+	out := strings.Builder{}
+	inString := false
+	escaped := false
+	for index := 0; index < len(compact); index++ {
+		ch := compact[index]
+		if inString {
+			out.WriteByte(ch)
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inString = true
+			out.WriteByte(ch)
+		case ',', ':':
+			out.WriteByte(ch)
+			out.WriteByte(' ')
+		default:
+			out.WriteByte(ch)
+		}
+	}
+	return out.String()
 }
 
 // MirrorModelPrefixes are families whose upstream reads "reasoning" rather
