@@ -209,6 +209,8 @@ type StreamOnceOptions struct {
 	Now func() float64
 	// Platform names the platform in the timeout message ("workbuddy").
 	Platform string
+	// ProviderID names the provider in the 11-128 capture dump.
+	ProviderID string
 }
 
 // StreamOnce performs one attempt on one account and returns the canonical
@@ -306,6 +308,11 @@ func StreamOnce(
 			if len(excerpt) > 800 {
 				excerpt = excerpt[:800]
 			}
+			providerID := opts.ProviderID
+			if providerID == "" {
+				providerID = "workbuddy"
+			}
+			captureBlock(providerID, account, request, body, headers, response.StatusCode, message, opts.Body.Stage)
 			return nil, &StreamOnceError{
 				Code: "channel_blocked", Message: excerpt, Status: response.StatusCode,
 				ChannelBlocked: true,
