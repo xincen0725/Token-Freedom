@@ -6,8 +6,10 @@ package workbuddy_test
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xincen0725/token-freedom/internal/adapters/workbuddy"
 	"github.com/xincen0725/token-freedom/internal/core/classify"
@@ -381,5 +383,40 @@ func TestTheSlotTableSurvivesAcrossTurns(t *testing.T) {
 	// After the release, the same table admits again.
 	if _, ok := table.Acquire(&account, 0.01, nil, clock); !ok {
 		t.Fatal("the acquire after release failed")
+	}
+}
+
+// The daily guard reads today's spend from the ledger: an account that has
+// already burned its daily token cap is skipped, and the counters land on the
+// caller's account table.
+func TestTheDailyRollupFeedsTheGuards(t *testing.T) {
+	now := 1_800_000_000.0
+	dir := filepath.Join(t.TempDir(), "usage")
+	loc := time.FixedZone("CST", 8*3600)
+	writeUsage(t, dir, []map[string]any{
+		{"at": now - 10, "platform": "workbuddy", "account": "a", "total_tokens": 2_000_000, "credit": 30.0},
+		{"at": now - 10, "platform": "workbuddy", "account": "b", "total_tokens": 10, "credit": 0.1},
+	})
+	accounts := []workbuddy.AccountFields{streamAccount("a", now), streamAccount("b", now)}
+	opts := streamOpts(now, "")
+	opts.Location = loc
+	opts.Rollup = workbuddy.NewDayRollupCache(dir, "workbuddy")
+	opts.TokenLimit = 1_000_000
+	seen := []string{}
+	attempt := func(account *workbuddy.AccountFields, emit func(contracts.CanonicalEvent) error) (bool, *workbuddy.StreamFailure) {
+		seen = append(seen, account.UID)
+		return true, nil
+	}
+	if err := workbuddy.RunTurn(accounts, opts, attempt, nil); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if len(seen) != 1 || seen[0] != "b" {
+		t.Fatalf("served by %v, want only b (a over its daily token cap)", seen)
+	}
+	if accounts[0].DayTokens != 2_000_000 || accounts[0].DayCredits != 30.0 {
+		t.Fatalf("a day counters = %d / %v", accounts[0].DayTokens, accounts[0].DayCredits)
+	}
+	if accounts[1].DayTokens != 10 {
+		t.Fatalf("b day counters = %d", accounts[1].DayTokens)
 	}
 }

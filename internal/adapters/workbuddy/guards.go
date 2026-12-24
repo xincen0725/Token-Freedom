@@ -14,6 +14,7 @@ import (
 // LedgerRow is one usage row from the shared ledger.
 type LedgerRow struct {
 	Platform    string
+	Account     string
 	Model       string
 	TotalTokens int
 	Credit      float64

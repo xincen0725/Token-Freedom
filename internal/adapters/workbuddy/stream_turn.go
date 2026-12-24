@@ -81,6 +81,12 @@ type StreamOptions struct {
 	// empty on every other turn.
 	CarriedOldKey string
 	CarriedNewKey string
+	// Rollup is the daily-guard ledger roll-up (legacy _apply_guards reads
+	// today's tokens/credits from it). nil leaves the daily counters at zero,
+	// the same as a gateway with no ledger directory.
+	Rollup *DayRollupCache
+	// Location is the zone whose midnight starts "today"; nil = time.Local.
+	Location *time.Location
 }
 
 // AccountLimitsView is the guard table's read surface (guards.AccountLimits
@@ -192,13 +198,19 @@ func RunTurn(
 	// ban, RPM stamp, precheck) must land on the caller's element, not on a
 	// picker copy.
 	byUID := make(map[string]*AccountFields, len(accounts))
+	rollup := map[string]DayUsage{}
+	now := nowFn()
+	if opts.Rollup != nil {
+		rollup = opts.Rollup.Totals(now, opts.Location)
+	}
 	for index := range accounts {
 		applyGuardsTo(&accounts[index], opts.Limits, opts.Platform)
+		used, present := rollup[accounts[index].UID]
+		ApplyDayUsage(&accounts[index], used, present)
 		if _, seen := byUID[accounts[index].UID]; !seen {
 			byUID[accounts[index].UID] = &accounts[index]
 		}
 	}
-	now := nowFn()
 	affinityKey := opts.AffinityKey
 	if affinityKey == "" {
 		affinityKey = opts.SessionKey
