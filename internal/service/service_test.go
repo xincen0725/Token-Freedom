@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/xincen0725/token-freedom/internal/core/scheduler"
 	"strings"
 	"testing"
 	"time"
@@ -130,3 +131,29 @@ func TestParseChatRejectsMalformed(t *testing.T) {
 }
 
 var _ = contracts.CanonicalRequest{}
+
+func TestNewRegistryShipsTheProviderCooldownGate(t *testing.T) {
+	registry := NewRegistry(nil, nil, "")
+	if registry.Cooldowns == nil {
+		t.Fatal("registry has no cooldown gate")
+	}
+	if got := registry.CoolingSnapshot(); len(got) != 0 {
+		t.Fatalf("fresh gate snapshot = %v", got)
+	}
+	seconds := 60.0
+	registry.Cooldowns.Mark("p1", scheduler.FailureDecision{Action: "cooldown", Code: "rate_limited", CooldownSeconds: &seconds}, nil, "")
+	if got := registry.CoolingSnapshot(); got["p1"] == "" {
+		t.Fatalf("armed cooldown missing from snapshot: %v", got)
+	}
+}
+
+func TestProviderIDsListsEveryConfiguredProvider(t *testing.T) {
+	registry := NewRegistry([]providers.ProviderConfig{
+		{ID: "p1", Platform: "p1", Enabled: true},
+		{ID: "p2", Platform: "p2", Enabled: false},
+	}, nil, "")
+	ids := registry.ProviderIDs()
+	if len(ids) != 2 || ids[0] != "p1" || ids[1] != "p2" {
+		t.Fatalf("provider ids = %v", ids)
+	}
+}

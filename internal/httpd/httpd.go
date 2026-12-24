@@ -97,6 +97,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /debug/echo", s.handleDebugEcho)
 	mux.HandleFunc("POST /api/console/settings/runtime", s.handleRuntimeUpdate)
 	mux.HandleFunc("GET /api/console/settings/runtime", s.handleRuntimeView)
+	mux.HandleFunc("GET /api/console/metrics", s.handleConsoleMetrics)
+	mux.HandleFunc("GET /api/console/requests", s.handleConsoleRequests)
 	if s.Console != nil {
 		mux.HandleFunc("GET /console", s.handleConsole)
 	}

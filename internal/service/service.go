@@ -23,6 +23,7 @@ import (
 	"github.com/xincen0725/token-freedom/internal/core/providers"
 	"github.com/xincen0725/token-freedom/internal/core/render"
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
+	"github.com/xincen0725/token-freedom/internal/core/scheduler"
 	"github.com/xincen0725/token-freedom/internal/sidecar"
 )
 
@@ -34,6 +35,11 @@ type Registry struct {
 	Clients  map[string]*sidecar.Client
 	Settings *runtimesettings.Settings
 	StateDir string
+	// Cooldowns is the provider-level cooldown gate (legacy
+	// ProviderCooldowns, default auth_seconds 300 / auth_confirm_seconds
+	// 1800). The console metrics endpoint reads its snapshot; the request
+	// path arms it on retryable failures.
+	Cooldowns *scheduler.ProviderCooldowns
 }
 
 // ErrNoRoute is the resolution failure when no enabled provider's
@@ -43,7 +49,14 @@ var ErrNoRoute = errors.New("no provider serves this model")
 // NewRegistry builds the record; Start wires the sidecar clients once
 // the config is loaded.
 func NewRegistry(config []providers.ProviderConfig, settings *runtimesettings.Settings, stateDir string) *Registry {
-	return &Registry{Config: config, Clients: map[string]*sidecar.Client{}, Settings: settings, StateDir: stateDir}
+	return &Registry{
+		Config: config, Clients: map[string]*sidecar.Client{},
+		Settings: settings, StateDir: stateDir,
+		// The provider-level cooldown gate is always present: the console
+		// metrics endpoint reads its snapshot even on a freshly booted
+		// process. Defaults are the legacy ProviderCooldowns() ones.
+		Cooldowns: scheduler.NewProviderCooldowns(nil, scheduler.DefaultCooldownPolicy(), 300, 1800),
+	}
 }
 
 // Start materialises a sidecar client per enabled provider. Keys come from
@@ -119,6 +132,28 @@ func (r *Registry) Resolve(model string) (*providers.ProviderConfig, *sidecar.Cl
 		return &provider, client
 	}
 	return nil, nil
+}
+
+// ProviderIDs returns every configured provider id in config order (enabled
+// or not), the legacy `[provider.id for provider in registry.all()]` the
+// metrics endpoint hands EvaluateAlerts.
+func (r *Registry) ProviderIDs() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ids := make([]string, 0, len(r.Config))
+	for _, provider := range r.Config {
+		ids = append(ids, provider.ID)
+	}
+	return ids
+}
+
+// CoolingSnapshot is the provider-level cooldown snapshot the console reads:
+// {provider_id: iso_until} for every provider still cooling.
+func (r *Registry) CoolingSnapshot() map[string]string {
+	if r.Cooldowns == nil {
+		return map[string]string{}
+	}
+	return r.Cooldowns.Snapshot()
 }
 
 // Forward parses the request (same canonical parse as the passthrough
