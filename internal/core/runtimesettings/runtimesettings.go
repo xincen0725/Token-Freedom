@@ -41,6 +41,12 @@ type Settings struct {
 	CompressTriggerPercent int
 	// Tool-name casing: "client" echoes the caller, "lower" forces lowercase.
 	ToolsNameCase string
+	// SystemPrompt is the operator-level prompt injected into every request;
+	// empty means "do nothing".
+	SystemPrompt string
+	// PromptMode is how SystemPrompt applies: passthrough | append | replace.
+	// Passthrough never rewrites client content.
+	PromptMode string
 }
 
 // New loads the persisted document, falling back to defaults when the file
@@ -51,6 +57,7 @@ func New(path string) *Settings {
 		CompressMode:           DefaultCompressMode,
 		CompressTriggerPercent: DefaultCompressTriggerPercent,
 		ToolsNameCase:          "client",
+		PromptMode:             "passthrough",
 	}
 	s.load()
 	return s
@@ -71,6 +78,18 @@ func (s *Settings) load() {
 	if c := stringOf(doc["tools_name_case"]); c == "client" || c == "lower" {
 		s.ToolsNameCase = c
 	}
+	s.SystemPrompt = stringOf(doc["system_prompt"])
+	mode := "passthrough"
+	if raw, found := doc["prompt_mode"]; found && raw != nil {
+		if text, ok := raw.(string); ok && text != "" {
+			mode = text
+		}
+	}
+	if lowered := lowerString(mode); lowered == "append" || lowered == "replace" {
+		s.PromptMode = lowered
+	} else {
+		s.PromptMode = "passthrough"
+	}
 }
 
 // Save writes the whole document through one file: the console rewrites it
@@ -82,6 +101,8 @@ func (s *Settings) Save() error {
 		"context_compress_mode":            s.CompressMode,
 		"context_compress_trigger_percent": s.CompressTriggerPercent,
 		"tools_name_case":                  s.ToolsNameCase,
+		"system_prompt":                    s.SystemPrompt,
+		"prompt_mode":                      s.PromptMode,
 	}
 	s.mu.RUnlock()
 	raw, err := json.MarshalIndent(payload, "", " ")
@@ -103,6 +124,8 @@ func (s *Settings) View() map[string]any {
 		"context_compress_mode":            s.CompressMode,
 		"context_compress_trigger_percent": s.CompressTriggerPercent,
 		"tools_name_case":                  s.ToolsNameCase,
+		"system_prompt":                    s.SystemPrompt,
+		"prompt_mode":                      s.PromptMode,
 	}
 }
 
@@ -129,7 +152,47 @@ func (s *Settings) Update(enabled *bool, mode *string, percent *int, caseName *s
 	return s.View()
 }
 
-// UpdateFrom applies the console's merged map — the four known keys only,
+// UpdatePrompt is Update plus the two operator-prompt knobs. A prompt mode
+// outside the three known values is refused quietly, not stored (legacy
+// update() does the same).
+func (s *Settings) UpdatePrompt(enabled *bool, mode *string, percent *int, caseName *string, prompt *string, promptMode *string) map[string]any {
+	s.mu.Lock()
+	if enabled != nil {
+		s.CompressEnabled = *enabled
+	}
+	if mode != nil {
+		s.CompressMode = asCompressMode(*mode)
+	}
+	if percent != nil {
+		s.CompressTriggerPercent = clampPercent(*percent, s.CompressTriggerPercent)
+	}
+	if caseName != nil {
+		if *caseName == "client" || *caseName == "lower" {
+			s.ToolsNameCase = *caseName
+		}
+	}
+	if prompt != nil {
+		s.SystemPrompt = *prompt
+	}
+	if promptMode != nil {
+		lowered := lowerString(*promptMode)
+		if lowered == "passthrough" || lowered == "append" || lowered == "replace" {
+			s.PromptMode = lowered
+		}
+	}
+	s.mu.Unlock()
+	_ = s.Save()
+	return s.View()
+}
+
+// Prompt returns the operator prompt and its mode, copy-safe.
+func (s *Settings) Prompt() (systemPrompt string, mode string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.SystemPrompt, s.PromptMode
+}
+
+// UpdateFrom applies the console's merged map — the six known keys only,
 // everything else deliberately ignored; unknown keys never pollute the
 // document. String values carry the console's query-parameter spelling.
 func (s *Settings) UpdateFrom(patch map[string]any) map[string]any {
@@ -153,7 +216,17 @@ func (s *Settings) UpdateFrom(patch map[string]any) map[string]any {
 		value := stringOf(raw)
 		caseName = &value
 	}
-	return s.Update(enabled, mode, percent, caseName)
+	var prompt *string
+	var promptMode *string
+	if raw, found := patch["system_prompt"]; found {
+		value := stringOf(raw)
+		prompt = &value
+	}
+	if raw, found := patch["prompt_mode"]; found {
+		value := stringOf(raw)
+		promptMode = &value
+	}
+	return s.UpdatePrompt(enabled, mode, percent, caseName, prompt, promptMode)
 }
 
 // SwitchSnapshot is the reduced, copy-safe view the forwarding client
@@ -283,6 +356,17 @@ func boolOf(value any) bool {
 func stringOf(value any) string {
 	text, _ := value.(string)
 	return text
+}
+
+func lowerString(value string) string {
+	out := make([]rune, 0, len(value))
+	for _, r := range value {
+		if r >= 'A' && r <= 'Z' {
+			r = r + ('a' - 'A')
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }
 
 func intOf(value any) int {

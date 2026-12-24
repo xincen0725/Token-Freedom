@@ -321,6 +321,7 @@ func (s *Server) handleRuntimeUpdate(w http.ResponseWriter, r *http.Request) {
 	for _, key := range []string{
 		"context_compress_enabled", "context_compress_mode",
 		"context_compress_trigger_percent", "tools_name_case",
+		"system_prompt", "prompt_mode",
 	} {
 		if value, found := payload[key]; found {
 			merged[key] = value

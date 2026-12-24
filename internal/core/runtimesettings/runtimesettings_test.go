@@ -111,3 +111,45 @@ func TestSaveAndReload(t *testing.T) {
 		t.Fatal("save did not persist")
 	}
 }
+
+// The operator prompt and its mode travel through the same document:
+// defaults are empty / passthrough, a bad mode read back falls to
+// passthrough, and a prompt update round-trips through Save.
+func TestOperatorPromptDefaultsAndRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prompt.json")
+	s := New(path)
+	if prompt, mode := s.Prompt(); prompt != "" || mode != "passthrough" {
+		t.Fatalf("defaults = %q / %q", prompt, mode)
+	}
+	if s.View()["system_prompt"] != "" || s.View()["prompt_mode"] != "passthrough" {
+		t.Fatalf("view defaults = %v / %v", s.View()["system_prompt"], s.View()["prompt_mode"])
+	}
+	// UpdateFrom carries both keys; an unknown mode is refused quietly.
+	s.UpdateFrom(map[string]any{"system_prompt": "运营提示", "prompt_mode": "append"})
+	if prompt, mode := s.Prompt(); prompt != "运营提示" || mode != "append" {
+		t.Fatalf("after update = %q / %q", prompt, mode)
+	}
+	reloaded := New(path)
+	if prompt, mode := reloaded.Prompt(); prompt != "运营提示" || mode != "append" {
+		t.Fatalf("reloaded = %q / %q", prompt, mode)
+	}
+	s.UpdateFrom(map[string]any{"prompt_mode": "bogus"})
+	if _, mode := s.Prompt(); mode != "append" {
+		t.Fatalf("a bad mode overwrote the stored one: %q", mode)
+	}
+	s.UpdateFrom(map[string]any{"prompt_mode": "REPLACE"})
+	if _, mode := s.Prompt(); mode != "replace" {
+		t.Fatalf("case-insensitive mode = %q", mode)
+	}
+}
+
+func TestPromptModeFromAHandEditedFileFallsBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hand.json")
+	if err := os.WriteFile(path, []byte(`{"system_prompt":"x","prompt_mode":"weird"}`), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	s := New(path)
+	if prompt, mode := s.Prompt(); prompt != "x" || mode != "passthrough" {
+		t.Fatalf("hand-edited = %q / %q", prompt, mode)
+	}
+}

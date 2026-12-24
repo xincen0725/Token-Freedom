@@ -217,3 +217,36 @@ func TestConsoleMissingBlocksIs503(t *testing.T) {
 		t.Fatalf("status = %d, want 503", recorder.Code)
 	}
 }
+
+// The console runtime endpoint carries the operator prompt too: body and
+// query merge, query wins, and the view echoes both keys.
+func TestRuntimePromptRoundTripThroughHTTP(t *testing.T) {
+	srv, settings := newSettingsServer(t)
+	recorder := do(t, srv, "POST", "/api/console/settings/runtime",
+		`{"system_prompt":"运营提示","prompt_mode":"append"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", recorder.Code, recorder.Body.String())
+	}
+	if prompt, mode := settings.Prompt(); prompt != "运营提示" || mode != "append" {
+		t.Fatalf("settings = %q / %q", prompt, mode)
+	}
+	// Query spelling wins over the JSON body.
+	recorder = do(t, srv, "POST", "/api/console/settings/runtime?prompt_mode=replace",
+		`{"prompt_mode":"append"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	if _, mode := settings.Prompt(); mode != "replace" {
+		t.Fatalf("query did not win: %q", mode)
+	}
+	recorder = do(t, srv, "GET", "/api/console/settings/runtime", "")
+	var payload struct {
+		Runtime map[string]any `json:"runtime"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if payload.Runtime["system_prompt"] != "运营提示" || payload.Runtime["prompt_mode"] != "replace" {
+		t.Fatalf("view = %v", payload.Runtime)
+	}
+}
