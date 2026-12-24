@@ -87,14 +87,14 @@ func TestDirectEngineRefusesUnroutableModel(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recorder, req)
 
-	// The stream is already open; the refusal travels as an SSE error
-	// frame, never as a changed HTTP status.
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d", recorder.Code)
+	// Resolution happens before the stream commits: the legacy
+	// _resolve_runtime refusal is a real 400 model_not_served envelope.
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", recorder.Code)
 	}
 	payload := recorder.Body.String()
-	if !strings.Contains(payload, "error") || !strings.Contains(payload, "provider") {
-		t.Fatalf("error frame missing: %s", payload)
+	if !strings.Contains(payload, "model_not_served") || !strings.Contains(payload, "missing-1") {
+		t.Fatalf("refusal envelope missing: %s", payload)
 	}
 }
 

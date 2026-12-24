@@ -181,9 +181,16 @@ func (r *Registry) ForwardWithReport(
 	out func(string) error,
 	report *compactionreport.State,
 ) (int, error) {
-	provider, client := r.Resolve(model)
+	provider, client, refusal := r.resolveForForward(model)
+	if refusal != nil {
+		return refusal.Status, refusal
+	}
 	if provider == nil {
-		return 0, ErrNoRoute
+		// No enabled provider serves the model: answer the legacy
+		// _resolve_runtime refusal (400 model_not_served, 503
+		// provider_disabled, 501 not_implemented) instead of a bare route miss.
+		reason := r.ResolutionError(model)
+		return reason.Status, reason
 	}
 	writer := render.NewChatStreamWriter(model)
 	native := provider.Kind == "zcode-native" || provider.Kind == "qoder-native" ||
@@ -241,6 +248,9 @@ func (r *Registry) ForwardWithReport(
 	}
 	upstreamErr := client.StreamWithReport(parsed, emit, report)
 	if upstreamErr != nil {
+		// Retries inside the client are exhausted: arm the provider-level
+		// cooldown from the classified verdict (legacy _mark_failure).
+		r.markTerminalFailure(provider, client, model, upstreamErr)
 		return upstreamErr.Status, upstreamErr
 	}
 	// Close once: the sidecar's event stream already delivered done; the

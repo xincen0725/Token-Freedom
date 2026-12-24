@@ -65,6 +65,8 @@ func (p *ProviderCooldowns) noteAuthStrike(providerID string, moment time.Time) 
 
 // IsCooling answer whether this provider (or this model on it) is paused.
 func (p *ProviderCooldowns) IsCooling(providerID, model string, now *time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	moment := p.moment(now)
 	if p.providerPaused(providerID, moment) {
 		return true
@@ -156,6 +158,21 @@ func (p *ProviderCooldowns) ModelSnapshot(providerID string) map[string]string {
 		}
 	}
 	return out
+}
+
+// Now returns the gate's own clock (legacy ProviderCooldowns.now): the code
+// that renders a cooldown into Retry-After subtracts against the same clock
+// that armed it, never a fresh wall clock.
+func (p *ProviderCooldowns) Now() time.Time {
+	return p.nowFn()
+}
+
+// ProviderPaused reports whether the provider-wide pause (not a model-scoped
+// one) is active, without the cleanup side effect of IsCooling.
+func (p *ProviderCooldowns) ProviderPaused(providerID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.providerPaused(providerID, p.nowFn())
 }
 
 func (p *ProviderCooldowns) Until(providerID string) *time.Time {

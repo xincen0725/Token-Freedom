@@ -1,13 +1,14 @@
 package service
 
 import (
-	"github.com/xincen0725/token-freedom/internal/core/scheduler"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
+	"github.com/xincen0725/token-freedom/internal/core/scheduler"
 	"github.com/xincen0725/token-freedom/internal/sidecar"
 )
 
@@ -109,11 +110,15 @@ func TestForwardNoRoute(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	status, err := registry.Forward(parsed, "nope-1", func(string) error { return nil })
-	if err != ErrNoRoute {
-		t.Fatalf("err = %v, want ErrNoRoute", err)
+	var refusal *RefusalError
+	if !errors.As(err, &refusal) || refusal.Code != "model_not_served" {
+		t.Fatalf("err = %v, want a model_not_served refusal", err)
 	}
-	if status != 0 {
-		t.Fatalf("status = %d for a resolution failure", status)
+	if status != 400 {
+		t.Fatalf("status = %d, want 400 model_not_served", status)
+	}
+	if !strings.Contains(refusal.Message, "nope-1") {
+		t.Fatalf("refusal message lost the model name: %q", refusal.Message)
 	}
 }
 

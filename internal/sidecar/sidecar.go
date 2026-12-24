@@ -33,6 +33,10 @@ type UpstreamError struct {
 	Retryable bool
 	// Cause keeps the Go-side transport error for logging and tests.
 	Cause error
+	// Decision is the classified verdict behind this error (legacy
+	// ApiError.decision): the route gate arms its cooldown from it after
+	// retries are exhausted, without re-classifying from the code alone.
+	Decision *classify.FailureDecision
 }
 
 func (e *UpstreamError) Error() string {

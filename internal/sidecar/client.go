@@ -232,6 +232,7 @@ func (c *Client) HTTPError(statusCode int, body []byte, headers map[string]strin
 		Type:      decision.ErrorType,
 		Message:   message,
 		Retryable: decision.Retryable,
+		Decision:  &decision,
 	}
 }
 

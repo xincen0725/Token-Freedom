@@ -8,9 +8,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -241,12 +243,15 @@ func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Requ
 		w.WriteHeader(http.StatusOK)
 	}
 
-	if provider, _ := s.Registry.Resolve(model); provider == nil {
-		start()
-		// The stream has started; a model nothing serves cannot switch
-		// response type, so it lands as an SSE error frame, matching the
-		// legacy streaming-commit-then-refuse behaviour.
-		_ = writeSSE(w, flusher, render.ErrorFrame("no provider serves this model", "not_implemented", "server_error"))
+	// Resolution and the provider cooldown gate answer real HTTP statuses
+	// before the stream commits (legacy _resolve_runtime raises before
+	// StreamingResponse is built): 400 model_not_served / 503 provider_disabled
+	// / 501 not_implemented / 429 provider_cooling / 503 no_capacity.
+	if refusal := s.Registry.Preflight(model); refusal != nil {
+		if refusal.RetryAfter != nil {
+			w.Header().Set("Retry-After", fmt.Sprintf("%d", int(mathCeil(*refusal.RetryAfter))))
+		}
+		writeErr(w, refusal.Status, refusal.Message, refusal.Type, refusal.Code)
 		return
 	}
 
@@ -256,6 +261,16 @@ func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Requ
 	}
 	status, upstreamErr := s.Registry.ForwardWithReport(parsed, model, out, report)
 	if upstreamErr != nil {
+		var refusal *service.RefusalError
+		if errors.As(upstreamErr, &refusal) {
+			if refusal.RetryAfter != nil {
+				w.Header().Set("Retry-After", fmt.Sprintf("%d", int(mathCeil(*refusal.RetryAfter))))
+			}
+			if !started {
+				writeErr(w, refusal.Status, refusal.Message, refusal.Type, refusal.Code)
+				return
+			}
+		}
 		// Mid-stream failure: the transcript already started; emit the
 		// classified error frame and close, never switch the status code.
 		log.Printf("direct chat %s: %v", model, upstreamErr)
@@ -266,6 +281,17 @@ func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Requ
 	}
 	_ = status
 	start()
+}
+
+// mathCeil rounds a Retry-After second count up, never below one: a
+// Retry-After: 0 reads as "retry now", the hammering the header exists to
+// stop (legacy PoolBusy retry_after rounding).
+func mathCeil(seconds float64) int {
+	wait := int(math.Ceil(seconds))
+	if wait < 1 {
+		return 1
+	}
+	return wait
 }
 
 func writeSSE(w http.ResponseWriter, flusher http.Flusher, frame string) error {
