@@ -17,6 +17,7 @@ import (
 	"github.com/xincen0725/token-freedom/internal/adapters/qoder"
 	"github.com/xincen0725/token-freedom/internal/adapters/vibe"
 	"github.com/xincen0725/token-freedom/internal/adapters/zcode"
+	"github.com/xincen0725/token-freedom/internal/core/compactionreport"
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
@@ -72,6 +73,11 @@ func (r *Registry) Start() {
 		client := sidecar.New(cfg, keys, &sidecar.HTTPTransport{
 			Timeout: cfg.TimeoutSeconds,
 		}, nil, r.statePath(provider.ID))
+		if r.StateDir != "" {
+			// Pre-compaction snapshots live under the data dir, the same
+			// place legacy install_archive_dir put them.
+			client.ArchiveDir = filepath.Join(r.StateDir, "tool_archive")
+		}
 		if r.Settings != nil {
 			source := func() sidecar.RuntimeSettings {
 				compressEnabled, compressMode, triggerPercent, toolsNameCase := r.Settings.Sidecar()
@@ -128,16 +134,50 @@ func (r *Registry) Forward(
 	model string,
 	out func(string) error,
 ) (int, error) {
+	return r.ForwardWithReport(parsed, model, out, nil)
+}
+
+// ForwardWithReport is Forward with the request's own compaction report slot
+// (legacy compaction_report contextvar): concurrent requests get distinct
+// headers. nil falls back to the process-level slot.
+func (r *Registry) ForwardWithReport(
+	parsed contracts.CanonicalRequest,
+	model string,
+	out func(string) error,
+	report *compactionreport.State,
+) (int, error) {
 	provider, client := r.Resolve(model)
 	if provider == nil {
 		return 0, ErrNoRoute
 	}
 	writer := render.NewChatStreamWriter(model)
-	if err := out(joinFrames(writer.Frames())); err != nil {
-		return 0, err
+	native := provider.Kind == "zcode-native" || provider.Kind == "qoder-native" ||
+		provider.Kind == "vibe-native" || provider.Kind == "codearts-native" ||
+		provider.Kind == "grok-native" || provider.Kind == "workbuddy-native"
+	if native {
+		// Native forwarders build their own emit (no compaction report to
+		// wait for): the announcement goes out before the turn starts.
+		if err := out(joinFrames(writer.Frames())); err != nil {
+			return 0, err
+		}
+	}
+	// The sidecar path holds the announcement back until the first real frame
+	// (or the close): a caller that writes its response headers on the first
+	// byte then sees the compaction report, which is only decided inside
+	// client.Stream — the Go twin of legacy _prefetch_first.
+	sent := false
+	flush := func(frames []string) error {
+		if sent || len(frames) == 0 {
+			return nil
+		}
+		sent = true
+		return out(joinFrames(frames))
 	}
 	emit := func(event contracts.CanonicalEvent) error {
 		frames := writer.Feed(event, model)
+		if !sent {
+			return flush(writer.Frames())
+		}
 		return out(joinFrames(frames))
 	}
 	// Native dispatch: zcode-native and qoder-native speak the upstream
@@ -164,13 +204,17 @@ func (r *Registry) Forward(
 	if client == nil {
 		return 0, ErrNoRoute
 	}
-	upstreamErr := client.Stream(parsed, emit)
+	upstreamErr := client.StreamWithReport(parsed, emit, report)
 	if upstreamErr != nil {
 		return upstreamErr.Status, upstreamErr
 	}
 	// Close once: the sidecar's event stream already delivered done; the
 	// writer closes the tail the same as buffered.
-	return 0, out(joinFrames(writer.Close(model)))
+	closing := writer.Close(model)
+	if !sent {
+		return 0, flush(writer.Frames())
+	}
+	return 0, out(joinFrames(closing))
 }
 
 // forwardZcode rebuilds the direct client from the provider config and

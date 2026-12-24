@@ -8,10 +8,19 @@ import (
 )
 
 // MessagePayload serialises one canonical message the OpenAI way.
+//
+// Content is emitted as a plain string (or nil) rather than the IR's *string:
+// every downstream consumer of the body — the compressors, the repair pass,
+// the summary builder — type-asserts the string shape, and a *string there
+// would read as "no text" and silently disable compaction.
 func MessagePayload(message contracts.Message) map[string]any {
+	var content any
+	if message.Content != nil {
+		content = *message.Content
+	}
 	payload := map[string]any{
 		"role":    string(message.Role),
-		"content": message.Content,
+		"content": content,
 	}
 	if message.Name != "" {
 		payload["name"] = message.Name

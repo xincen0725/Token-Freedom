@@ -7,12 +7,16 @@ package sidecar
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/xincen0725/token-freedom/internal/core/classify"
+	"github.com/xincen0725/token-freedom/internal/core/compaction"
+	"github.com/xincen0725/token-freedom/internal/core/compactionguard"
+	"github.com/xincen0725/token-freedom/internal/core/compactionreport"
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 	"github.com/xincen0725/token-freedom/internal/core/ctxtrim"
 	"github.com/xincen0725/token-freedom/internal/core/events"
@@ -92,6 +96,15 @@ type Client struct {
 	// Balances feeds the provider's cached balance readings; nil disables
 	// the parking path (a route without a balance API).
 	Balances BalanceReader
+	// ArchiveDir is the pre-compaction snapshot root (legacy
+	// storage.data_dir/tool_archive); empty disables snapshot writing.
+	ArchiveDir string
+	// Compaction is the summariser-turn suppression scope. A caller serving
+	// one request at a time (or one scope per in-flight request) sets it so
+	// the summariser's inner turn cannot compact again; nil uses a throwaway
+	// scope, which is safe because the built-in summariser is a plain
+	// non-streaming call that never re-enters Stream.
+	Compaction *compactionguard.Scope
 	// Sleep and NowUnix are injectable for tests.
 	Sleep   func(time.Duration)
 	NowUnix func() float64
@@ -266,9 +279,19 @@ func WorthAnotherKey(statusCode int) bool {
 }
 
 // ApplySwitches runs the operator's switches over the body about to leave:
-// tool-name casing and history compression (truncate mode; summary mode
-// without a summariser leaves history unchanged by design).
+// tool-name casing and history compression. Truncate mode shortens old
+// messages in place; summary mode asks the model for a structured handoff
+// note (legacy _apply_switches + guards.compress_history). Without a
+// summariser the summary history goes out unchanged.
 func (c *Client) ApplySwitches(body map[string]any, spec *ModelSpec, request *contracts.CanonicalRequest, ask Summariser) map[string]any {
+	return c.applySwitchesScope(body, spec, request, ask, c.Compaction, nil)
+}
+
+// applySwitchesScope is ApplySwitches with the request's own suppression
+// scope and report slot threaded in explicitly: Stream owns one of each per
+// in-flight request so two concurrent turns never share them (legacy
+// contextvars).
+func (c *Client) applySwitchesScope(body map[string]any, spec *ModelSpec, request *contracts.CanonicalRequest, ask Summariser, scope *compactionguard.Scope, report *compactionreport.State) map[string]any {
 	settings := c.Settings
 	if c.SettingsSource != nil {
 		snapshot := c.SettingsSource()
@@ -303,9 +326,18 @@ func (c *Client) ApplySwitches(body map[string]any, spec *ModelSpec, request *co
 	if request != nil {
 		maxOutput = request.MaxTokens
 	}
+	// The summariser runs a turn through the same client; without the guard
+	// that inner request would be summarised again (legacy compaction_guard).
+	if scope == nil {
+		scope = &compactionguard.Scope{}
+	}
+	suppressed := scope.Suppressed()
 	policy := runtimesettings.PolicyFor(
 		settings.CompressMode, settings.CompressTrigger,
-		contextWindow, maxOutput, false)
+		contextWindow, maxOutput, suppressed)
+	if enabled, _ := policy["enabled"].(bool); !enabled {
+		return body
+	}
 	budget := intValue(policy["trigger_tokens"])
 	if budget <= 0 {
 		budget = 140000
@@ -314,19 +346,79 @@ func (c *Client) ApplySwitches(body map[string]any, spec *ModelSpec, request *co
 	if mode == "" {
 		mode = "summary"
 	}
-	if mode != "truncate" {
-		if ask == nil {
-			return body
+	if mode == "truncate" {
+		kept, info := ctxtrim.CompressHistory(rawMessages, budget, ctxtrim.KeepLast, ctxtrim.PerMsgChars, 1.0)
+		if triggered, _ := info["triggered"].(bool); triggered {
+			body["messages"] = kept
+			noteCompaction(report, "truncate", len(rawMessages), len(kept),
+				intValue(info["before_tokens_est"]), intValue(info["after_tokens_est"]))
 		}
-		// The summarise path needs the compaction port (lands with the P3
-		// wiring phase); without it the history goes out unchanged.
 		return body
 	}
-	kept, info := ctxtrim.CompressHistory(rawMessages, budget, ctxtrim.KeepLast, ctxtrim.PerMsgChars, 1.0)
+	if ask == nil {
+		// A switch with no way to honour it must say so once, loudly, instead
+		// of silently degrading to the behaviour the operator turned off.
+		log.Printf("compaction is enabled but no summariser was supplied; history sent unchanged")
+		return body
+	}
+	rows := make([]any, len(rawMessages))
+	for index := range rawMessages {
+		rows[index] = rawMessages[index]
+	}
+	kept, info := compaction.SummariseHistory(rows, func(askRows []map[string]any) (string, error) {
+		var text string
+		var askErr error
+		scope.Suppressing(func() {
+			text, askErr = ask(askRows)
+		})
+		return text, askErr
+	}, compaction.SummariseOptions{
+		BudgetTokens: budget,
+		KeepLast:     compaction.KeepLast,
+		TriggerRatio: 1.0,
+		SnapshotDir:  c.ArchiveDir,
+	})
 	if triggered, _ := info["triggered"].(bool); triggered {
-		body["messages"] = kept
+		messages := make([]map[string]any, 0, len(kept))
+		for _, row := range kept {
+			if object, isObject := row.(map[string]any); isObject {
+				messages = append(messages, object)
+			}
+		}
+		body["messages"] = messages
+		noteCompaction(report, "summary", len(rawMessages), len(messages),
+			intValue(info["before_tokens_est"]), intValue(info["after_tokens_est"]))
 	}
 	return body
+}
+
+// resetCompactionReport clears the request's report slot (nil = the
+// process-level one).
+func resetCompactionReport(report *compactionreport.State) {
+	if report != nil {
+		report.Reset()
+		return
+	}
+	compactionreport.Reset()
+}
+
+// noteCompaction records what one tier did into the request's report slot
+// (nil = the process-level one).
+func noteCompaction(report *compactionreport.State, tier string, messagesBefore, messagesAfter, tokensBefore, tokensAfter int) {
+	if report != nil {
+		report.Note(tier, messagesBefore, messagesAfter, tokensBefore, tokensAfter)
+		return
+	}
+	compactionreport.Note(tier, messagesBefore, messagesAfter, tokensBefore, tokensAfter)
+}
+
+// summaryAsk builds the summariser the summary compaction mode runs: one
+// plain non-streaming upstream call on the same model and key pool
+// (legacy _summary_ask).
+func (c *Client) summaryAsk(model string) Summariser {
+	return func(rows []map[string]any) (string, error) {
+		return c.Summarise(rows, model)
+	}
 }
 
 func toolsSlice(value any) []map[string]any {
@@ -360,10 +452,25 @@ func intValue(value any) int {
 // Stream forwards one canonical request and emits the translated event
 // stream. Retrying happens only before the first event reaches the caller.
 func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.CanonicalEvent) error) *UpstreamError {
+	return c.streamWithReport(request, emit, nil)
+}
+
+// StreamWithReport is Stream with the request's own compaction report slot
+// (legacy compaction_report contextvar): concurrent requests never share one
+// report. nil falls back to the process-level slot.
+func (c *Client) StreamWithReport(request contracts.CanonicalRequest, emit func(contracts.CanonicalEvent) error, report *compactionreport.State) *UpstreamError {
+	return c.streamWithReport(request, emit, report)
+}
+
+func (c *Client) streamWithReport(request contracts.CanonicalRequest, emit func(contracts.CanonicalEvent) error, report *compactionreport.State) *UpstreamError {
+	// One Stream is one request: clear the previous turn's compaction report
+	// before this one's switches run (legacy resets per request in the HTTP
+	// middleware).
+	resetCompactionReport(report)
 	c.parkSpentKeys()
 	spec := c.Config.SpecFor(request.Model)
 	body := ToOpenAIBody(request, spec)
-	body = c.ApplySwitches(body, spec, &request, nil)
+	body = c.applySwitchesScope(body, spec, &request, c.summaryAsk(request.Model), c.Compaction, report)
 
 	attempts := c.Pool.Len()
 	if attempts < 1 {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/xincen0725/token-freedom/internal/core/apikeys"
+	"github.com/xincen0725/token-freedom/internal/core/compactionreport"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
 	"github.com/xincen0725/token-freedom/internal/core/render"
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
@@ -219,12 +220,27 @@ func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Requ
 	}
 
 	flusher, _ := w.(http.Flusher)
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
+	report := &compactionreport.State{}
+	started := false
+	start := func() {
+		if started {
+			return
+		}
+		started = true
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+		// The header is only decided once the first frame exists: compaction
+		// happens inside the first forward step, exactly like legacy
+		// _prefetch_first pulls one event before writing headers.
+		if value := report.HeaderValue(); value != "" {
+			w.Header().Set(compactionreport.HeaderName, value)
+		}
+		w.WriteHeader(http.StatusOK)
+	}
 
 	if provider, _ := s.Registry.Resolve(model); provider == nil {
+		start()
 		// The stream has started; a model nothing serves cannot switch
 		// response type, so it lands as an SSE error frame, matching the
 		// legacy streaming-commit-then-refuse behaviour.
@@ -233,16 +249,21 @@ func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Requ
 	}
 
 	out := func(frame string) error {
+		start()
 		return writeSSE(w, flusher, frame)
 	}
-	status, upstreamErr := s.Registry.Forward(parsed, model, out)
-	if status != 0 && upstreamErr != nil {
+	status, upstreamErr := s.Registry.ForwardWithReport(parsed, model, out, report)
+	if upstreamErr != nil {
 		// Mid-stream failure: the transcript already started; emit the
 		// classified error frame and close, never switch the status code.
 		log.Printf("direct chat %s: %v", model, upstreamErr)
+		start()
 		_ = writeSSE(w, flusher, render.ErrorFrame(upstreamErr.Error(), errorCodeOf(upstreamErr), "upstream_error"))
-		_ = out("data: [DONE]\n\n")
+		_ = writeSSE(w, flusher, "data: [DONE]\n\n")
+		return
 	}
+	_ = status
+	start()
 }
 
 func writeSSE(w http.ResponseWriter, flusher http.Flusher, frame string) error {
