@@ -185,3 +185,43 @@ func TestUnreadableFileErrors(t *testing.T) {
 		t.Fatal("missing file must error")
 	}
 }
+
+// The workbuddy-native provider knobs load from the same TOML table:
+// listed_models / exclude_models / max_concurrent / queue_timeout_seconds /
+// account_file / legacy_account_file.
+func TestWorkbuddyNativeKnobsLoad(t *testing.T) {
+	path := writeConfig(t, `
+[[providers]]
+id = "workbuddy-intl"
+platform = "workbuddy"
+realm = "intl"
+kind = "workbuddy-native"
+base_url = "https://www.workbuddy.ai"
+models = ["*"]
+listed_models = ["deepseek-v4.1-flash-sg"]
+exclude_models = ["auto", "max-model"]
+max_concurrent = 3
+queue_timeout_seconds = 20
+legacy_account_file = "data/legacy-accounts"
+`)
+	providers, err := LoadProviders(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	got := providers[0]
+	if got.Kind != "workbuddy-native" || len(got.ListedModels) != 1 || got.ListedModels[0] != "deepseek-v4.1-flash-sg" {
+		t.Fatalf("listed_models = %v (kind %s)", got.ListedModels, got.Kind)
+	}
+	if len(got.ExcludeModels) != 2 || got.ExcludeModels[0] != "auto" {
+		t.Fatalf("exclude_models = %v", got.ExcludeModels)
+	}
+	if got.MaxConcurrent != 3 {
+		t.Fatalf("max_concurrent = %d", got.MaxConcurrent)
+	}
+	if got.QueueTimeoutSeconds != 20 {
+		t.Fatalf("queue_timeout_seconds = %v", got.QueueTimeoutSeconds)
+	}
+	if got.LegacyAccountFile != "data/legacy-accounts" {
+		t.Fatalf("legacy_account_file = %q", got.LegacyAccountFile)
+	}
+}

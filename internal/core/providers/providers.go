@@ -43,6 +43,15 @@ type ProviderConfig struct {
 	EgressID        string             `json:"egress_id" toml:"egress_id"`
 	Proxy           string             `json:"proxy" toml:"proxy"`
 	KeySettings     map[string]KeySpec `json:"key_settings" toml:"key_settings"`
+	// Native-kind knobs the workbuddy pool reads (legacy ProviderConfig
+	// fields: listed_models / exclude_models / max_concurrent /
+	// queue_timeout_seconds / account_file / legacy_account_file).
+	AccountFile         string   `json:"account_file" toml:"account_file"`
+	LegacyAccountFile   string   `json:"legacy_account_file" toml:"legacy_account_file"`
+	MaxConcurrent       int      `json:"max_concurrent" toml:"max_concurrent"`
+	QueueTimeoutSeconds float64  `json:"queue_timeout_seconds" toml:"queue_timeout_seconds"`
+	ListedModels        []string `json:"listed_models" toml:"listed_models"`
+	ExcludeModels       []string `json:"exclude_models" toml:"exclude_models"`
 
 	modelPatterns []string
 }

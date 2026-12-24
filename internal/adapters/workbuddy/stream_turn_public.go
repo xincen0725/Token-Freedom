@@ -42,6 +42,7 @@ type StreamPublicOptions struct {
 	ShareWindow  float64
 	StateDir     string
 	Held         *HeldCredits
+	Cost         float64
 	Estimate     func() float64
 	Now          func() float64
 	Sleep        func(float64)
@@ -132,7 +133,7 @@ func StreamTurn(
 		Pinned: opts.Pinned, Free: opts.Free,
 		TokenLimit: opts.TokenLimit, CreditLimit: opts.CreditLimit,
 		WindowDays: opts.WindowDays, ShareWindow: opts.ShareWindow,
-		StateDir: opts.StateDir, Held: opts.Held, Estimate: opts.Estimate,
+		StateDir: opts.StateDir, Held: opts.Held, Cost: opts.Cost, Estimate: opts.Estimate,
 		Now: opts.Now, Sleep: opts.Sleep, Limits: opts.Limits,
 		Picker: opts.Picker, Share: opts.Share, Slots: opts.Slots,
 		SlotTable: opts.SlotTable, QueueTimeout: opts.QueueTimeout,

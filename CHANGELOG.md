@@ -2,6 +2,15 @@
 
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
+## 2026-12-23 —— P8 第四十片：workbuddy-native 直连注册
+
+- 新增 workbuddy-native 直连转发：注册表按 provider 维度持有账号池、轮转
+  指针、并发槽、信用占用、抢救缓存、刷新门、日汇总与估算缓存；每轮克隆账号
+  表执行并回写，失败按分类决策映射状态码（无账号 503、池忙 429）；账号存储
+  支持 `.key` 静态解密与旧目录只读回落；provider 配置表新增 listed_models /
+  exclude_models / max_concurrent / queue_timeout_seconds / account_file /
+  legacy_account_file；修正直连处理器对 native kind 的「无 provider」误判。
+  10 例全绿。
 ## 2026-12-23 —— P8 第三十九片：workbuddy 登录 HTTP 传输与池刷新回调
 
 - 登录面的生产 HTTP 传输：按名排序 query 与请求头、JSON body、状态透传、

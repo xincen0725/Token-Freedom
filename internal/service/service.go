@@ -158,6 +158,9 @@ func (r *Registry) Forward(
 	if provider.Kind == "grok-native" {
 		return r.forwardGrok(parsed, provider, model, writer, out)
 	}
+	if provider.Kind == "workbuddy-native" {
+		return r.forwardWorkbuddy(parsed, provider, model, writer, out)
+	}
 	if client == nil {
 		return 0, ErrNoRoute
 	}

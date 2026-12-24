@@ -224,7 +224,7 @@ func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	if _, client := s.Registry.Resolve(model); client == nil {
+	if provider, _ := s.Registry.Resolve(model); provider == nil {
 		// The stream has started; a model nothing serves cannot switch
 		// response type, so it lands as an SSE error frame, matching the
 		// legacy streaming-commit-then-refuse behaviour.
