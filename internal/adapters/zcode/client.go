@@ -23,6 +23,11 @@ type UpstreamError struct {
 	Message   string
 	Retryable bool
 	Cause     error
+	// Decision is the classified verdict behind this error (legacy
+	// ApiError.decision): the route-level retry executor and the cooldown
+	// gate read it instead of re-deriving one from the code alone, which
+	// would lose headers the response carried.
+	Decision *classify.FailureDecision
 }
 
 func (e *UpstreamError) Error() string {
@@ -132,10 +137,11 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 	headers := Headers(c.Account.Token, c.Account.DeviceMID, session, c.Account.CodingPlanAPIKey)
 	response, transportErr := c.Transport.Do("POST", c.MessagesURL(), headers, payload)
 	if transportErr != nil {
+		network := classify.NetworkFailure()
 		return &UpstreamError{
 			Status: 504, Code: "upstream_timeout", Type: "upstream_error",
 			Message:   "zcode transport error: " + transportErr.Error(),
-			Retryable: true, Cause: transportErr,
+			Retryable: true, Cause: transportErr, Decision: &network,
 		}
 	}
 	if response.StatusCode >= 400 {
@@ -210,7 +216,7 @@ func classifyHTTPError(statusCode int, raw []byte) *UpstreamError {
 		return &UpstreamError{
 			Status: decision.HTTPStatus, Code: decision.Code,
 			Type: decision.ErrorType, Message: message,
-			Retryable: decision.Retryable,
+			Retryable: decision.Retryable, Decision: &decision,
 		}
 	}
 	return &UpstreamError{Status: statusCode, Code: "upstream_error", Type: "upstream_error", Message: message}
@@ -241,6 +247,7 @@ func classifyBusinessError(raw []byte) *UpstreamError {
 	return &UpstreamError{
 		Status: decision.HTTPStatus, Code: decision.Code,
 		Type: decision.ErrorType, Message: full, Retryable: decision.Retryable,
+		Decision: &decision,
 	}
 }
 

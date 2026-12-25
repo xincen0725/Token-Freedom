@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xincen0725/token-freedom/internal/adapters/workbuddy"
+	"github.com/xincen0725/token-freedom/internal/adapters/zcode"
 	"github.com/xincen0725/token-freedom/internal/core/classify"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
 	"github.com/xincen0725/token-freedom/internal/core/scheduler"
@@ -239,16 +241,16 @@ func (r *Registry) resolveForForward(model string) (
 }
 
 // decisionOf extracts the classified verdict an error carries, when it has
-// one. The sidecar records its decision on UpstreamError; a transport
-// failure is the legacy NetworkFailure verdict.
+// one. The sidecar and zcode-family adapters record their decision on
+// UpstreamError; workbuddy records it on StreamFailure. An error without a
+// riding verdict (transport failure, mapped code) is rebuilt from its code
+// the way legacy retry did, with a 504 falling back to NetworkFailure.
 func decisionOf(err error) *classify.FailureDecision {
 	var upstream *sidecar.UpstreamError
 	if errors.As(err, &upstream) {
 		if upstream.Decision != nil {
 			return upstream.Decision
 		}
-		// An error without a riding verdict (transport failure, in-stream
-		// fault) is rebuilt from its code the way legacy retry did.
 		if rebuilt := classify.DecisionForCode(upstream.Code); rebuilt != nil {
 			return rebuilt
 		}
@@ -256,12 +258,42 @@ func decisionOf(err error) *classify.FailureDecision {
 			network := classify.NetworkFailure()
 			return &network
 		}
+		return nil
+	}
+	// qoder, grok, vibe and codearts alias zcode.UpstreamError.
+	var native *zcode.UpstreamError
+	if errors.As(err, &native) {
+		if native.Decision != nil {
+			return native.Decision
+		}
+		if native.Code == "upstream_error" && native.Status > 0 && native.Status < 500 {
+			// A raw adapter refusal that has not been classified yet (the
+			// vibe/codearts direct clients still answer every HTTP error
+			// with this generic code). Rebuilding it as upstream_5xx from
+			// the code alone would retry a client error and cool the route.
+			return nil
+		}
+		if rebuilt := classify.DecisionForCode(native.Code); rebuilt != nil {
+			return rebuilt
+		}
+		if native.Status == 504 {
+			network := classify.NetworkFailure()
+			return &network
+		}
+		return nil
+	}
+	var streamFailure *workbuddy.StreamFailure
+	if errors.As(err, &streamFailure) {
+		if streamFailure.Decision != nil {
+			return streamFailure.Decision
+		}
+		return classify.DecisionForCode(streamFailure.Code)
 	}
 	return nil
 }
 
-// markTerminalFailure arms the provider cooldown after retries are
-// exhausted (legacy _mark_failure). Contract errors never arm one; a
+// markTerminalFailure arms the provider cooldown from an error after retries
+// are exhausted (legacy _mark_failure). Contract errors never arm one; a
 // multi-key external route's per-key 429/quota is the pool's own business
 // and leaves the route open.
 func (r *Registry) markTerminalFailure(
@@ -270,11 +302,22 @@ func (r *Registry) markTerminalFailure(
 	model string,
 	err error,
 ) {
+	r.markTerminalFailureDecision(provider, client, model, decisionOf(err))
+}
+
+// markTerminalFailureDecision is _mark_failure for a verdict the retry
+// executor already resolved: its onTerminal callback hands back the exact
+// decision that stopped the request, reset instant included.
+func (r *Registry) markTerminalFailureDecision(
+	provider *providers.ProviderConfig,
+	client *sidecar.Client,
+	model string,
+	decision *classify.FailureDecision,
+) {
 	gate := r.Cooldowns
 	if gate == nil || provider == nil {
 		return
 	}
-	decision := decisionOf(err)
 	if decision == nil {
 		return
 	}

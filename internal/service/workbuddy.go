@@ -121,10 +121,6 @@ func (r *Registry) forwardWorkbuddy(
 		frames := writer.Feed(event, model)
 		return out(joinFrames(frames))
 	}
-	pool.mu.Lock()
-	accounts := cloneAccounts(pool.accounts)
-	pool.mu.Unlock()
-
 	prompt, promptMode := "", "passthrough"
 	if r.Settings != nil {
 		prompt, promptMode = r.Settings.Prompt()
@@ -175,10 +171,19 @@ func (r *Registry) forwardWorkbuddy(
 		// the table really exists.
 		opts.Limits = pool.limits
 	}
-	err := workbuddy.StreamTurn(accounts, parsed, opts, emit, pool.chatTransport)
-	pool.mu.Lock()
-	pool.accounts = mergeAccounts(pool.accounts, accounts)
-	pool.mu.Unlock()
+	// Each route-level retry attempt gets a fresh clone of the pool's
+	// accounts (the turn notes failures into them) and folds the result back
+	// before the next attempt or the final error is returned.
+	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+		pool.mu.Lock()
+		accounts := cloneAccounts(pool.accounts)
+		pool.mu.Unlock()
+		err := workbuddy.StreamTurn(accounts, parsed, opts, attemptEmit, pool.chatTransport)
+		pool.mu.Lock()
+		pool.accounts = mergeAccounts(pool.accounts, accounts)
+		pool.mu.Unlock()
+		return err
+	})
 	if err != nil {
 		return workbuddyStatusOf(err), err
 	}

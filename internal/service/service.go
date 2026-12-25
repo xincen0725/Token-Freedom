@@ -22,6 +22,7 @@ import (
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
 	"github.com/xincen0725/token-freedom/internal/core/render"
+	"github.com/xincen0725/token-freedom/internal/core/retry"
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/core/scheduler"
 	"github.com/xincen0725/token-freedom/internal/sidecar"
@@ -40,6 +41,13 @@ type Registry struct {
 	// 1800). The console metrics endpoint reads its snapshot; the request
 	// path arms it on retryable failures.
 	Cooldowns *scheduler.ProviderCooldowns
+	// RetryPolicy is the route-level retry executor policy (legacy
+	// app.state.retry_policy = RetryPolicy(): two attempts, 2 s cap,
+	// transient 5xx/network only).
+	RetryPolicy retry.Policy
+	// RetrySleep is the retry executor's sleeper; nil sleeps the real clock.
+	// Tests inject a recorder to avoid wall-clock waits.
+	RetrySleep func(float64)
 }
 
 // ErrNoRoute is the resolution failure when no enabled provider's
@@ -55,7 +63,31 @@ func NewRegistry(config []providers.ProviderConfig, settings *runtimesettings.Se
 		// The provider-level cooldown gate is always present: the console
 		// metrics endpoint reads its snapshot even on a freshly booted
 		// process. Defaults are the legacy ProviderCooldowns() ones.
-		Cooldowns: scheduler.NewProviderCooldowns(nil, scheduler.DefaultCooldownPolicy(), 300, 1800),
+		Cooldowns:   scheduler.NewProviderCooldowns(nil, scheduler.DefaultCooldownPolicy(), 300, 1800),
+		RetryPolicy: retry.DefaultPolicy(),
+	}
+}
+
+// retryPolicy returns the route-level retry policy. A Registry built as a
+// bare struct literal has the zero Policy; it still gets the legacy
+// RetryPolicy() defaults rather than a zero-delay retry.
+func (r *Registry) retryPolicy() retry.Policy {
+	if r.RetryPolicy.MaxAttempts < 1 {
+		return retry.DefaultPolicy()
+	}
+	return r.RetryPolicy
+}
+
+// retrySleep returns the sleeper the route-level retry executor uses: the
+// injected recorder in tests, the real clock otherwise.
+func (r *Registry) retrySleep() func(float64) {
+	if r.RetrySleep != nil {
+		return r.RetrySleep
+	}
+	return func(seconds float64) {
+		if seconds > 0 {
+			time.Sleep(time.Duration(seconds * float64(time.Second)))
+		}
 	}
 }
 
@@ -246,12 +278,27 @@ func (r *Registry) ForwardWithReport(
 	if client == nil {
 		return 0, ErrNoRoute
 	}
-	upstreamErr := client.StreamWithReport(parsed, emit, report)
-	if upstreamErr != nil {
-		// Retries inside the client are exhausted: arm the provider-level
-		// cooldown from the classified verdict (legacy _mark_failure).
-		r.markTerminalFailure(provider, client, model, upstreamErr)
-		return upstreamErr.Status, upstreamErr
+	// The route-level retry executor (legacy resilient_stream) wraps one
+	// fresh client stream per attempt: transient 5xx/network failures before
+	// the first event are tried once more; when the executor gives up its
+	// onTerminal callback arms the provider cooldown from the verdict that
+	// stopped the request.
+	var last *sidecar.UpstreamError
+	factory := func(attemptEmit func(contracts.CanonicalEvent) error) *retry.Failure {
+		upstreamErr := client.StreamWithReport(parsed, attemptEmit, report)
+		if upstreamErr == nil {
+			last = nil
+			return nil
+		}
+		last = upstreamErr
+		return retryFailureOf(upstreamErr)
+	}
+	if failure := retry.ResilientStream(factory, provider.ID, r.retryPolicy(), emit,
+		r.retryTerminal(provider, client, model), r.retrySleep()); failure != nil {
+		if last != nil {
+			return last.Status, last
+		}
+		return 502, errors.New(failure.Error())
 	}
 	// Close once: the sidecar's event stream already delivered done; the
 	// writer closes the tail the same as buffered.
@@ -279,8 +326,14 @@ func (r *Registry) forwardZcode(
 		return out(joinFrames(frames))
 	}
 	client := zcodeClientFromConfig(provider)
-	if upstreamErr := client.Stream(parsed, emit); upstreamErr != nil {
-		return upstreamErr.Status, upstreamErr
+	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
+			return upstreamErr
+		}
+		return nil
+	})
+	if err != nil {
+		return nativeStatusOf(err), err
 	}
 	return 0, out(joinFrames(writer.Close(model)))
 }
@@ -301,8 +354,14 @@ func (r *Registry) forwardQoder(
 		return out(joinFrames(frames))
 	}
 	client := qoderClientFromConfig(provider)
-	if upstreamErr := client.Stream(parsed, emit); upstreamErr != nil {
-		return upstreamErr.Status, upstreamErr
+	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
+			return upstreamErr
+		}
+		return nil
+	})
+	if err != nil {
+		return nativeStatusOf(err), err
 	}
 	return 0, out(joinFrames(writer.Close(model)))
 }
@@ -338,8 +397,14 @@ func (r *Registry) forwardVibe(
 		return out(joinFrames(frames))
 	}
 	client := vibeClientFromConfig(provider)
-	if upstreamErr := client.Stream(parsed, emit); upstreamErr != nil {
-		return upstreamErr.Status, upstreamErr
+	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
+			return upstreamErr
+		}
+		return nil
+	})
+	if err != nil {
+		return nativeStatusOf(err), err
 	}
 	return 0, out(joinFrames(writer.Close(model)))
 }
@@ -381,8 +446,14 @@ func (r *Registry) forwardCodearts(
 		return out(joinFrames(frames))
 	}
 	client := codeartsClientFromConfig(provider)
-	if upstreamErr := client.Stream(parsed, emit); upstreamErr != nil {
-		return upstreamErr.Status, upstreamErr
+	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
+			return upstreamErr
+		}
+		return nil
+	})
+	if err != nil {
+		return nativeStatusOf(err), err
 	}
 	return 0, out(joinFrames(writer.Close(model)))
 }
@@ -414,8 +485,14 @@ func (r *Registry) forwardGrok(
 		return out(joinFrames(frames))
 	}
 	client := grokClientFromConfig(provider)
-	if upstreamErr := client.Stream(parsed, emit); upstreamErr != nil {
-		return upstreamErr.Status, upstreamErr
+	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
+			return upstreamErr
+		}
+		return nil
+	})
+	if err != nil {
+		return nativeStatusOf(err), err
 	}
 	return 0, out(joinFrames(writer.Close(model)))
 }

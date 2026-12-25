@@ -195,7 +195,8 @@ func Failure(statusCode int, text string) *UpstreamError {
 	out := &UpstreamError{
 		Status: decision.HTTPStatus, Code: decision.Code,
 		Type: decision.ErrorType, Retryable: decision.Retryable,
-		Message: "grok HTTP " + itoa(statusCode) + ": " + message,
+		Message:  "grok HTTP " + itoa(statusCode) + ": " + message,
+		Decision: &decision,
 	}
 	return out
 }

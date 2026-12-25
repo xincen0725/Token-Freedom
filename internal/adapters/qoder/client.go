@@ -234,7 +234,8 @@ func refusalError(status int, raw []byte) *UpstreamError {
 			return &UpstreamError{
 				Status: decision.HTTPStatus, Code: decision.Code,
 				Type: decision.ErrorType, Retryable: decision.Retryable,
-				Message: "qoder account suspended, appeal at " + appeal + " :: " + text,
+				Message:  "qoder account suspended, appeal at " + appeal + " :: " + text,
+				Decision: &decision,
 			}
 		}
 	}
@@ -244,7 +245,7 @@ func refusalError(status int, raw []byte) *UpstreamError {
 	return &UpstreamError{
 		Status: decision.HTTPStatus, Code: decision.Code,
 		Type: decision.ErrorType, Retryable: decision.Retryable,
-		Message: text,
+		Message: text, Decision: &decision,
 	}
 }
 

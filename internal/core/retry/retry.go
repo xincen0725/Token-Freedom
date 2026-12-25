@@ -26,6 +26,7 @@ package retry
 
 import (
 	"errors"
+	"log"
 	"math"
 
 	"github.com/xincen0725/token-freedom/internal/core/classify"
@@ -192,6 +193,8 @@ func ResilientStream(
 			if decision.RetryAfter != nil && *decision.RetryAfter != 0 {
 				delay = math.Min(*decision.RetryAfter, policy.MaxDelay)
 			}
+			log.Printf("provider %s failed with %s/%s (attempt %d/%d), retrying in %.2fs",
+				providerID, failure.Code, decision.ErrorClass, attempt, policy.MaxAttempts, delay)
 			if sleep != nil {
 				sleep(delay)
 			}
