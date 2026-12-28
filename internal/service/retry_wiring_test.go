@@ -292,8 +292,14 @@ func TestDecisionOfRebuildsVerdictsForUnmarkedErrors(t *testing.T) {
 		{"sidecar keys cooling refusal", &sidecar.UpstreamError{Status: 429, Code: "keys_cooling"}, true, "", ""},
 		{"zcode transport failure", &zcode.UpstreamError{Status: 502, Code: "upstream_error"}, false, classify.ClassUpstream5XX, "upstream_error"},
 		{"zcode unknown code on 504", &zcode.UpstreamError{Status: 504, Code: "mystery"}, false, classify.ClassNetwork, "upstream_timeout"},
-		{"raw vibe 402 refusal", &zcode.UpstreamError{Status: 402, Code: "upstream_error"}, true, "", ""},
-		{"raw codearts 403 refusal", &zcode.UpstreamError{Status: 403, Code: "upstream_error"}, true, "", ""},
+		// Vibe/codearts now arrive with the legacy classified codes
+		// (gateway vocabulary). Rebuild from the code only: pool, quota and
+		// contract codes carry no retry and no cooldown.
+		{"vibe 402 budget wall", &zcode.UpstreamError{Status: 503, Code: "no_capacity"}, true, "", ""},
+		{"codearts pool busy", &zcode.UpstreamError{Status: 429, Code: "pool_busy"}, true, "", ""},
+		{"codearts forbidden", &zcode.UpstreamError{Status: 403, Code: "forbidden"}, true, "", ""},
+		{"vibe invalid request", &zcode.UpstreamError{Status: 400, Code: "invalid_request"}, false, classify.ClassClientError, "invalid_request"},
+		{"vibe rate limited", &zcode.UpstreamError{Status: 429, Code: "rate_limited"}, false, classify.ClassRateLimit, "rate_limited"},
 		{"raw codearts 500", &zcode.UpstreamError{Status: 500, Code: "upstream_error"}, false, classify.ClassUpstream5XX, "upstream_error"},
 		{"workbuddy disconnected without verdict", &workbuddy.StreamFailure{Code: "upstream_disconnected", Status: 502}, false, classify.ClassNetwork, "upstream_disconnected"},
 		{"workbuddy sink error", &workbuddy.StreamFailure{Code: "sink_error", Message: "broken pipe"}, true, "", ""},
@@ -536,13 +542,19 @@ func TestAZcodeSinkFailureIsNotRetriedOrCooled(t *testing.T) {
 	status, err := registry.Forward(retryRequest("GLM-5.4"), "GLM-5.4", func(frame string) error {
 		calls++
 		if calls == 1 {
-			// The native announcement frame goes out before the turn starts.
+			// The announcement is held back until the first real event; the
+			// first out() call already carries announcement + first frame.
 			return nil
 		}
 		return errors.New("client went away")
 	})
-	if err == nil || status != 502 {
-		t.Fatalf("Forward = %d %v, want the sink failure surfaced as 502", status, err)
+	// The turn produced three renderable events (usage, text, usage). With
+	// the announcement held until the first real event, out() is called once
+	// per emitted frame: the first flush carries announcement + usage, the
+	// second carries the text delta and fails, the third carries the last
+	// usage frame. The consumer failure must surface as that plain error.
+	if err == nil || status != 0 || err.Error() != "client went away" {
+		t.Fatalf("Forward = %d %v, want the consumer failure surfaced with status 0 (already streaming)", status, err)
 	}
 	if upstream.count() != 1 {
 		t.Fatalf("upstream calls = %d, want 1 (a consumer failure is never replayed)", upstream.count())
@@ -553,8 +565,8 @@ func TestAZcodeSinkFailureIsNotRetriedOrCooled(t *testing.T) {
 	if snapshot := registry.CoolingSnapshot(); len(snapshot) != 0 {
 		t.Fatalf("a consumer failure cooled the provider: %v", snapshot)
 	}
-	if calls != 2 {
-		t.Fatalf("consumer calls = %d, want the announcement plus the failed frame", calls)
+	if calls != 3 {
+		t.Fatalf("consumer calls = %d, want 3 (announcement+first event flush, the failed delta, the last usage flush)", calls)
 	}
 }
 

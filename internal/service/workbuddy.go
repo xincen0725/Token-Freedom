@@ -17,7 +17,6 @@ import (
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 	"github.com/xincen0725/token-freedom/internal/core/guards"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
-	"github.com/xincen0725/token-freedom/internal/core/render"
 )
 
 // workbuddyPool is the per-provider pool state.
@@ -113,14 +112,10 @@ func (r *Registry) forwardWorkbuddy(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	writer *render.ChatStreamWriter,
 	out func(string) error,
 ) (int, error) {
 	pool := poolFor(r, *provider)
-	emit := func(event contracts.CanonicalEvent) error {
-		frames := writer.Feed(event, model)
-		return out(joinFrames(frames))
-	}
+	sink := newStreamSink(model, out)
 	prompt, promptMode := "", "passthrough"
 	if r.Settings != nil {
 		prompt, promptMode = r.Settings.Prompt()
@@ -174,7 +169,7 @@ func (r *Registry) forwardWorkbuddy(
 	// Each route-level retry attempt gets a fresh clone of the pool's
 	// accounts (the turn notes failures into them) and folds the result back
 	// before the next attempt or the final error is returned.
-	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		pool.mu.Lock()
 		accounts := cloneAccounts(pool.accounts)
 		pool.mu.Unlock()
@@ -184,10 +179,7 @@ func (r *Registry) forwardWorkbuddy(
 		pool.mu.Unlock()
 		return err
 	})
-	if err != nil {
-		return workbuddyStatusOf(err), err
-	}
-	return 0, out(joinFrames(writer.Close(model)))
+	return sink.finish(err)
 }
 
 func cloneAccounts(accounts []workbuddy.AccountFields) []workbuddy.AccountFields {

@@ -206,7 +206,10 @@ func shortBody(raw []byte) string {
 // the raw body.
 func (c *Client) HTTPError(statusCode int, body []byte, headers map[string]string) *UpstreamError {
 	detail := shortBody(body)
-	decision := classify.Decide(statusCode, ParseJSON(body), c.Config.Platform, headers)
+	// Raw bytes, not a decoded map: legacy _http_error hands the body
+	// text to decide(), which is what lets LooksLikeHTML recognise a
+	// gateway HTML page and turns a 4xx page into risk_control.
+	decision := classify.Decide(statusCode, body, c.Config.Platform, headers)
 	message := fmt.Sprintf("sidecar returned HTTP %d: %s", statusCode, detail)
 	if decision.Code == "function_degraded" {
 		model := ""

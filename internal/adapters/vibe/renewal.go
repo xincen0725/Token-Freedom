@@ -45,71 +45,248 @@ func RetryAfterSeconds(raw any) float64 {
 	return 1.0
 }
 
-// UpstreamFailure is the classified error in the gateway's vocabulary.
+// UpstreamFailure is the classified error in the gateway's vocabulary:
+// legacy classify_error's ApiError subclass, with its HTTP envelope
+// (status/code/type/headers) filled in to match the legacy classes.
 type UpstreamFailure struct {
 	Kind       string // unauthorized | no_capacity | invalid_request | rate_limited | upstream
 	Message    string
 	Headers    map[string]string
 	StatusCode int
+	Code       string
+	ErrorType  string
+	// Retryable mirrors the verdict the legacy class carried.
+	Retryable bool
 }
 
 // ClassifyError ports classify_error: one upstream failure mapped onto
 // the gateway vocabulary. The tenant headers are checked first because
 // their absence is reported upstream as 401 "Invalid API Key" — a
 // message that names the token and hides the real cause.
+//
+// The legacy envelope per status:
+//
+//	401 -> Unauthorized      401 invalid_api_key authentication_error
+//	402 -> NoCapacity        503 no_capacity   server_error
+//	403 -> Unauthorized      401 invalid_api_key authentication_error
+//	404 -> InvalidRequest    400 invalid_request invalid_request_error
+//	422 -> InvalidRequest    400 invalid_request invalid_request_error
+//	429 -> RateLimited       429 rate_limited   rate_limit_error + Retry-After
+//	else -> UpstreamError    502 upstream_error upstream_error
 func ClassifyError(statusCode int, payload any, headers map[string]string) UpstreamFailure {
 	body, ok := payload.(map[string]any)
 	if !ok {
 		body = map[string]any{}
 	}
-	message := stringOfV(body["message"])
-	if inner, ok := body["error"].(map[string]any); ok {
-		if message == "" {
-			message = stringOfV(inner["message"])
+	// Legacy expression: str(body.get("message") or (body.get("error") or
+	// {}).get("message") if isinstance(body.get("error"), dict) else
+	// body.get("message") or ""). Truthiness is decided before str(), so a
+	// None/0/False message falls through to the nested value (or to "None"
+	// when the error field is a dict with no message either).
+	var raw any
+	if _, isDict := body["error"].(map[string]any); isDict {
+		if pyTruthy(body["message"]) {
+			raw = body["message"]
+		} else if inner, ok := body["error"].(map[string]any); ok {
+			raw = inner["message"]
 		}
+	} else if pyTruthy(body["message"]) {
+		raw = body["message"]
+	} else {
+		raw = ""
 	}
-	code := stringOfV(body["code"])
-	if code == "" {
-		if inner, ok := body["error"].(map[string]any); ok {
-			code = stringOfV(inner["code"])
-		}
+	// Code extraction is only used in messages: str(body.get("code") or "")
+	// falling back to str(error.get("code") or "") when error is a dict.
+	code := ""
+	if pyTruthy(body["code"]) {
+		code = pyStrV(body["code"])
+	} else if inner, ok := body["error"].(map[string]any); ok && pyTruthy(inner["code"]) {
+		code = pyStrV(inner["code"])
 	}
+	message := pyStrV(raw)
 	detail := message
 	if detail == "" {
-		raw, _ := json.Marshal(body)
-		detail = string(raw)
-		if len(detail) > 300 {
-			detail = detail[:300]
-		}
+		// json.dumps(body, ensure_ascii=False)[:300]: Python's default
+		// separators are ", " and ": "; decoded Go maps lose key order and
+		// marshal alphabetically, which is the one visible difference.
+		detail = truncRunesV(pyJSONDumps(body), 300)
 	}
-	failure := UpstreamFailure{Kind: "upstream", StatusCode: statusCode}
+	failure := UpstreamFailure{
+		Kind: "upstream", StatusCode: 502, Code: "upstream_error", ErrorType: "upstream_error",
+	}
 	switch statusCode {
 	case 401:
 		failure.Kind = "unauthorized"
+		failure.StatusCode, failure.Code, failure.ErrorType = 401, "invalid_api_key", "authentication_error"
 		failure.Message = "vibe 401：若凭据是新刷的，先查 x-external-organization-id / " +
 			"x-external-workspace-id 是否缺失（上游文案会误报成 Invalid API Key）：" + detail
 	case 402:
 		failure.Kind = "no_capacity"
-		failure.Message = "vibe 402 额度墙（model_billing_denied）：该组织/工作区的 api_budget 为 0，" +
+		// 503, not 402: a dead budget is NoCapacity in the legacy class.
+		failure.StatusCode, failure.Code, failure.ErrorType = 503, "no_capacity", "server_error"
+		label := code
+		if label == "" {
+			label = "model_billing_denied"
+		}
+		failure.Message = "vibe 402 额度墙（" + label + "）：该组织/工作区的 api_budget 为 0，" +
 			"换号或换工作区，改模型无用：" + detail
 	case 403:
+		if code == "1910" {
+			// Two different walls share 403 and they need opposite advice:
+			// 1910 tier_not_allowed means this model is above the plan. The
+			// account is fine; the model has to change. Anything else is
+			// treated as the login itself being refused.
+			failure.Kind = "forbidden"
+			failure.StatusCode, failure.Code, failure.ErrorType = 403, "forbidden", "permission_error"
+			failure.Message = "vibe 403 模型超套餐（tier_not_allowed）：这个号不能调该模型，换模型而不是换号：" + detail
+			break
+		}
 		failure.Kind = "unauthorized"
+		failure.StatusCode, failure.Code, failure.ErrorType = 401, "invalid_api_key", "authentication_error"
 		failure.Message = "vibe 403 权益墙（model_unauthorized）：" + detail
 	case 404:
 		failure.Kind = "invalid_request"
+		failure.StatusCode, failure.Code, failure.ErrorType = 400, "invalid_request", "invalid_request_error"
 		failure.Message = "vibe 404 模型名错（invalid_model）：" + detail
 	case 422:
 		failure.Kind = "invalid_request"
+		failure.StatusCode, failure.Code, failure.ErrorType = 400, "invalid_request", "invalid_request_error"
 		failure.Message = "vibe 422 上下文过大（completion_context_too_large）：压缩上下文，不要换号：" + detail
 	case 429:
-		wait := RetryAfterSeconds(headers["retry-after"])
 		failure.Kind = "rate_limited"
+		failure.StatusCode, failure.Code, failure.ErrorType = 429, "rate_limited", "rate_limit_error"
+		wait := RetryAfterSeconds(headerLookup(headers, "retry-after"))
 		failure.Message = "vibe 429 限流（completion_rate_limited）：" + detail
 		failure.Headers = map[string]string{"Retry-After": formatG(wait)}
 	default:
 		failure.Message = "vibe " + itoaV(statusCode) + "：" + detail
 	}
 	return failure
+}
+
+// upstreamError converts the classified failure into the typed adapter
+// error. Retry/cooldown verdicts deliberately stay nil (Decision): legacy
+// classify_error returns bare ApiError objects with no decision, so the
+// route executor rebuilds one from the code through decision_for_code.
+func (f UpstreamFailure) upstreamError() *UpstreamError {
+	return &UpstreamError{
+		Status: f.StatusCode, Code: f.Code, Type: f.ErrorType,
+		Message: f.Message, Retryable: f.Retryable, Headers: f.Headers,
+	}
+}
+
+// headerLookup reads one header name case-insensitively (the wire casing
+// from net/http is canonical "Retry-After", legacy httpx.Headers is CI too).
+func headerLookup(headers map[string]string, name string) any {
+	for key, value := range headers {
+		if strings.EqualFold(key, name) {
+			return value
+		}
+	}
+	return nil
+}
+
+// truncRunesV keeps the first n characters (Python str[:n]).
+func truncRunesV(text string, n int) string {
+	runes := []rune(text)
+	if len(runes) <= n {
+		return text
+	}
+	return string(runes[:n])
+}
+
+// pyJSONDumps mirrors json.dumps(body, ensure_ascii=False) for a decoded
+// JSON object: Python's default separators are ", " and ": ", non-ASCII is
+// kept raw, and HTML characters are not escaped.
+func pyJSONDumps(value any) string {
+	var builder strings.Builder
+	encoder := json.NewEncoder(&builder)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return ""
+	}
+	compact := strings.TrimSuffix(builder.String(), "\n")
+	var out strings.Builder
+	inString := false
+	escaped := false
+	for _, r := range compact {
+		if inString {
+			out.WriteRune(r)
+			if escaped {
+				escaped = false
+			} else if r == '\\' {
+				escaped = true
+			} else if r == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch r {
+		case '"':
+			inString = true
+			out.WriteRune(r)
+		case ',', ':':
+			out.WriteRune(r)
+			out.WriteByte(' ')
+		default:
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
+}
+
+// pyTruthy mirrors Python's truthiness for the values a decoded JSON body
+// can hold (None, bool, number, str, list, dict).
+func pyTruthy(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return false
+	case bool:
+		return typed
+	case string:
+		return typed != ""
+	case float64:
+		return typed != 0
+	case float32:
+		return typed != 0
+	case int:
+		return typed != 0
+	case int64:
+		return typed != 0
+	case json.Number:
+		if parsed, err := typed.Float64(); err == nil {
+			return parsed != 0
+		}
+		return typed != ""
+	case []any:
+		return len(typed) > 0
+	case map[string]any:
+		return len(typed) > 0
+	}
+	return true
+}
+
+// pyStrV mirrors Python str() on the JSON scalars the legacy message
+// expression may hand it: None -> "None", bools -> True/False, numbers via
+// their JSON spelling, strings verbatim.
+func pyStrV(value any) string {
+	switch typed := value.(type) {
+	case nil:
+		return "None"
+	case string:
+		return typed
+	case bool:
+		if typed {
+			return "True"
+		}
+		return "False"
+	case float64:
+		return formatG(typed)
+	case json.Number:
+		return typed.String()
+	}
+	raw, _ := json.Marshal(value)
+	return string(raw)
 }
 
 func formatG(value float64) string {

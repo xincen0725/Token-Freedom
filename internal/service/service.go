@@ -21,7 +21,6 @@ import (
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
-	"github.com/xincen0725/token-freedom/internal/core/render"
 	"github.com/xincen0725/token-freedom/internal/core/retry"
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/core/scheduler"
@@ -224,60 +223,35 @@ func (r *Registry) ForwardWithReport(
 		reason := r.ResolutionError(model)
 		return reason.Status, reason
 	}
-	writer := render.NewChatStreamWriter(model)
-	native := provider.Kind == "zcode-native" || provider.Kind == "qoder-native" ||
-		provider.Kind == "vibe-native" || provider.Kind == "codearts-native" ||
-		provider.Kind == "grok-native" || provider.Kind == "workbuddy-native"
-	if native {
-		// Native forwarders build their own emit (no compaction report to
-		// wait for): the announcement goes out before the turn starts.
-		if err := out(joinFrames(writer.Frames())); err != nil {
-			return 0, err
-		}
-	}
-	// The sidecar path holds the announcement back until the first real frame
-	// (or the close): a caller that writes its response headers on the first
-	// byte then sees the compaction report, which is only decided inside
-	// client.Stream — the Go twin of legacy _prefetch_first.
-	sent := false
-	flush := func(frames []string) error {
-		if sent || len(frames) == 0 {
-			return nil
-		}
-		sent = true
-		return out(joinFrames(frames))
-	}
-	emit := func(event contracts.CanonicalEvent) error {
-		frames := writer.Feed(event, model)
-		if !sent {
-			return flush(writer.Frames())
-		}
-		return out(joinFrames(frames))
-	}
-	// Native dispatch: zcode-native and qoder-native speak the upstream
-	// directly; the sidecar client never sees them and Start never
-	// fabricates one.
+	// Every forwarding path renders through streamSink, never straight to
+	// out: the legacy route holds the response back until the first real
+	// event (_prefetch_first), so a failure that happens before any output
+	// can still be answered with a real HTTP status through PresentError.
+	// The old native-only early announcement is gone for the same reason: an
+	// announcement written before the turn started made every pre-stream
+	// error look like a mid-stream one.
 	if provider.Kind == "zcode-native" {
-		return r.forwardZcode(parsed, provider, model, writer, out)
+		return r.forwardZcode(parsed, provider, model, out)
 	}
 	if provider.Kind == "qoder-native" {
-		return r.forwardQoder(parsed, provider, model, writer, out)
+		return r.forwardQoder(parsed, provider, model, out)
 	}
 	if provider.Kind == "vibe-native" {
-		return r.forwardVibe(parsed, provider, model, writer, out)
+		return r.forwardVibe(parsed, provider, model, out)
 	}
 	if provider.Kind == "codearts-native" {
-		return r.forwardCodearts(parsed, provider, model, writer, out)
+		return r.forwardCodearts(parsed, provider, model, out)
 	}
 	if provider.Kind == "grok-native" {
-		return r.forwardGrok(parsed, provider, model, writer, out)
+		return r.forwardGrok(parsed, provider, model, out)
 	}
 	if provider.Kind == "workbuddy-native" {
-		return r.forwardWorkbuddy(parsed, provider, model, writer, out)
+		return r.forwardWorkbuddy(parsed, provider, model, out)
 	}
 	if client == nil {
 		return 0, ErrNoRoute
 	}
+	sink := newStreamSink(model, out)
 	// The route-level retry executor (legacy resilient_stream) wraps one
 	// fresh client stream per attempt: transient 5xx/network failures before
 	// the first event are tried once more; when the executor gives up its
@@ -291,22 +265,21 @@ func (r *Registry) ForwardWithReport(
 			return nil
 		}
 		last = upstreamErr
+		if sink.halted() {
+			// The stream already ended in-band (a pre-stream ERROR frame or
+			// an error frame rendered mid-stream): not a retry verdict.
+			return &retry.Failure{Message: upstreamErr.Message}
+		}
 		return retryFailureOf(upstreamErr)
 	}
-	if failure := retry.ResilientStream(factory, provider.ID, r.retryPolicy(), emit,
+	if failure := retry.ResilientStream(factory, provider.ID, r.retryPolicy(), sink.emit,
 		r.retryTerminal(provider, client, model), r.retrySleep()); failure != nil {
 		if last != nil {
-			return last.Status, last
+			return sink.finish(last)
 		}
-		return 502, errors.New(failure.Error())
+		return sink.finish(errors.New(failure.Error()))
 	}
-	// Close once: the sidecar's event stream already delivered done; the
-	// writer closes the tail the same as buffered.
-	closing := writer.Close(model)
-	if !sent {
-		return 0, flush(writer.Frames())
-	}
-	return 0, out(joinFrames(closing))
+	return sink.finish(nil)
 }
 
 // forwardZcode rebuilds the direct client from the provider config and
@@ -318,24 +291,17 @@ func (r *Registry) forwardZcode(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	writer *render.ChatStreamWriter,
 	out func(string) error,
 ) (int, error) {
-	emit := func(event contracts.CanonicalEvent) error {
-		frames := writer.Feed(event, model)
-		return out(joinFrames(frames))
-	}
+	sink := newStreamSink(model, out)
 	client := zcodeClientFromConfig(provider)
-	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr
 		}
 		return nil
 	})
-	if err != nil {
-		return nativeStatusOf(err), err
-	}
-	return 0, out(joinFrames(writer.Close(model)))
+	return sink.finish(err)
 }
 
 // forwardQoder rebuilds the direct qoder client from the provider
@@ -346,24 +312,17 @@ func (r *Registry) forwardQoder(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	writer *render.ChatStreamWriter,
 	out func(string) error,
 ) (int, error) {
-	emit := func(event contracts.CanonicalEvent) error {
-		frames := writer.Feed(event, model)
-		return out(joinFrames(frames))
-	}
+	sink := newStreamSink(model, out)
 	client := qoderClientFromConfig(provider)
-	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr
 		}
 		return nil
 	})
-	if err != nil {
-		return nativeStatusOf(err), err
-	}
-	return 0, out(joinFrames(writer.Close(model)))
+	return sink.finish(err)
 }
 
 // qoderClientFromConfig builds the direct client: token for the account
@@ -389,24 +348,17 @@ func (r *Registry) forwardVibe(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	writer *render.ChatStreamWriter,
 	out func(string) error,
 ) (int, error) {
-	emit := func(event contracts.CanonicalEvent) error {
-		frames := writer.Feed(event, model)
-		return out(joinFrames(frames))
-	}
+	sink := newStreamSink(model, out)
 	client := vibeClientFromConfig(provider)
-	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr
 		}
 		return nil
 	})
-	if err != nil {
-		return nativeStatusOf(err), err
-	}
-	return 0, out(joinFrames(writer.Close(model)))
+	return sink.finish(err)
 }
 
 func vibeClientFromConfig(provider *providers.ProviderConfig) *vibe.Client {
@@ -428,7 +380,11 @@ func vibeClientFromConfig(provider *providers.ProviderConfig) *vibe.Client {
 		}
 	}
 	account.Enabled = true
-	return &vibe.Client{Account: account}
+	client := &vibe.Client{BaseURL: provider.BaseURL, Account: account}
+	if provider.TimeoutSeconds > 0 {
+		client.Transport = &zcode.HTTPTransport{Timeout: time.Duration(provider.TimeoutSeconds * float64(time.Second))}
+	}
+	return client
 }
 
 // forwardCodearts streams through the direct codearts client. The
@@ -438,24 +394,17 @@ func (r *Registry) forwardCodearts(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	writer *render.ChatStreamWriter,
 	out func(string) error,
 ) (int, error) {
-	emit := func(event contracts.CanonicalEvent) error {
-		frames := writer.Feed(event, model)
-		return out(joinFrames(frames))
-	}
+	sink := newStreamSink(model, out)
 	client := codeartsClientFromConfig(provider)
-	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr
 		}
 		return nil
 	})
-	if err != nil {
-		return nativeStatusOf(err), err
-	}
-	return 0, out(joinFrames(writer.Close(model)))
+	return sink.finish(err)
 }
 
 func codeartsClientFromConfig(provider *providers.ProviderConfig) *codearts.Client {
@@ -468,7 +417,11 @@ func codeartsClientFromConfig(provider *providers.ProviderConfig) *codearts.Clie
 			account.SecurityToken = doc["security_token"]
 		}
 	}
-	return &codearts.Client{Account: account}
+	client := &codearts.Client{BaseURL: provider.BaseURL, Account: account}
+	if provider.TimeoutSeconds > 0 {
+		client.Transport = &zcode.HTTPTransport{Timeout: time.Duration(provider.TimeoutSeconds * float64(time.Second))}
+	}
+	return client
 }
 
 // forwardGrok streams through the direct grok client. The account rails
@@ -477,24 +430,17 @@ func (r *Registry) forwardGrok(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	writer *render.ChatStreamWriter,
 	out func(string) error,
 ) (int, error) {
-	emit := func(event contracts.CanonicalEvent) error {
-		frames := writer.Feed(event, model)
-		return out(joinFrames(frames))
-	}
+	sink := newStreamSink(model, out)
 	client := grokClientFromConfig(provider)
-	err := r.resilientNative(provider, model, emit, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr
 		}
 		return nil
 	})
-	if err != nil {
-		return nativeStatusOf(err), err
-	}
-	return 0, out(joinFrames(writer.Close(model)))
+	return sink.finish(err)
 }
 
 func grokClientFromConfig(provider *providers.ProviderConfig) *grok.Client {

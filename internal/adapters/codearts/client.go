@@ -5,6 +5,7 @@ package codearts
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/xincen0725/token-freedom/internal/adapters/zcode"
@@ -29,13 +30,26 @@ type Transport interface {
 // PLAIN: the SM4-GCM layer exists but is optional — measured, a request
 // without it answers 200.
 type Client struct {
+	// BaseURL overrides HostIntl when set (provider.base_url in config).
+	BaseURL   string
 	Account   Account
 	Transport Transport
+}
+
+func (c *Client) chatURL() string {
+	if c.BaseURL != "" {
+		return strings.TrimRight(c.BaseURL, "/") + ChatPath
+	}
+	return HostIntl + ChatPath
 }
 
 // Stream builds the plain OpenAI body, sends it with signed auth and
 // the business identity headers, and frames the response through the
 // shared Driver (business errors dressed as terminators included).
+//
+// Error envelopes follow legacy classify_error for HTTP>=400; a 2xx
+// answer is replayed through the checked generator so an empty stream
+// or a silent model substitution becomes a typed failure.
 func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.CanonicalEvent) error) *UpstreamError {
 	body := BuildBody(request, request.Model, nil, nil)
 	payload, err := json.Marshal(body)
@@ -48,59 +62,51 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 	}
 	sessionID := SessionIDFor(c.Account)
 	identity := IdentityHeaders("", sessionID, "")
+	url := c.chatURL()
 	signing := SignRequest(
 		SigningAccount{
 			AccessKey:     c.Account.AccessKey,
 			SecretKey:     c.Account.SecretKey,
 			SecurityToken: c.Account.SecurityToken,
 		},
-		"POST", HostIntl+ChatPath, payload, "application/json", SDKDate(time.Now()),
+		"POST", url, payload, "application/json", SDKDate(time.Now()),
 	)
-	headers := map[string]string{}
+	headers := map[string]string{"Accept": "text/event-stream"}
 	for key, value := range identity {
 		headers[key] = value
 	}
 	for key, value := range signing {
 		headers[key] = value
 	}
-	response, transportErr := transport.Do("POST", HostIntl+ChatPath, headers, payload)
+	response, transportErr := transport.Do("POST", url, headers, payload)
 	if transportErr != nil {
 		return &UpstreamError{
 			Status: 502, Code: "upstream_error", Type: "upstream_error",
-			Message:   "codearts transport error: " + transportErr.Error(),
-			Retryable: true, Cause: transportErr,
+			Message: "codearts transport: " + transportErr.Error(),
+			Cause:   transportErr,
 		}
 	}
 	if response.StatusCode >= 400 {
-		message := string(response.Body)
-		if len(message) > 300 {
-			message = message[:300]
+		var decoded any
+		if json.Unmarshal(response.Body, &decoded) != nil {
+			decoded = string(response.Body)
 		}
-		return &UpstreamError{
-			Status: response.StatusCode, Code: "upstream_error",
-			Type: "upstream_error", Retryable: response.StatusCode >= 500,
-			Message: "codearts HTTP " + toString(response.StatusCode) + ": " + message,
-		}
+		failure := ClassifyError(response.StatusCode, decoded)
+		return failure.upstreamError()
 	}
 	driver := NewDriver()
 	events := driver.Feed(string(response.Body))
 	events = append(events, driver.Close()...)
-	for _, event := range events {
+	checked, checkErr := CheckedEvents(events, request.Model)
+	for _, event := range checked {
 		if err := emit(event); err != nil {
-			return &UpstreamError{Status: 502, Code: "upstream_error", Message: err.Error(), Cause: err}
+			return &UpstreamError{Status: 502, Code: "upstream_error", Type: "upstream_error", Message: err.Error(), Cause: err}
+		}
+	}
+	if checkErr != nil {
+		return &UpstreamError{
+			Status: 502, Code: checkErr.Code, Type: "upstream_error", Message: checkErr.Message,
 		}
 	}
 	return nil
-}
-
-func toString(value int) string {
-	if value == 0 {
-		return "0"
-	}
-	digits := ""
-	for value > 0 {
-		digits = string(rune('0'+value%10)) + digits
-		value /= 10
-	}
-	return digits
 }

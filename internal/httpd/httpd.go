@@ -271,12 +271,24 @@ func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Requ
 				return
 			}
 		}
-		// Mid-stream failure: the transcript already started; emit the
-		// classified error frame and close, never switch the status code.
+		// The route pipeline held every byte back until a real event, so
+		// reaching here without started means nothing was written: answer
+		// the classified HTTP error exactly like legacy's handler after
+		// _raise_if_failed_before_stream (api_error_for_event: status/type
+		// from the event code table, code/message preserved; no upstream
+		// Retry-After is carried over).
 		log.Printf("direct chat %s: %v", model, upstreamErr)
-		start()
-		_ = writeSSE(w, flusher, render.ErrorFrame(upstreamErr.Error(), errorCodeOf(upstreamErr), "upstream_error"))
-		_ = writeSSE(w, flusher, "data: [DONE]\n\n")
+		if !started {
+			presented := service.PresentError(upstreamErr)
+			writeErr(w, presented.Status, presented.Message, presented.Type, presented.Code)
+			return
+		}
+		// Output already started (fallback for an error raised after the
+		// sink wrote frames): keep HTTP 200 and close with the legacy
+		// in-band error frame carrying the error object's own code/message
+		// and only the retryable flag the adapter attached.
+		_ = writeSSE(w, flusher, render.ErrorEventFrame(
+			service.TypedErrorCode(upstreamErr), service.TypedErrorMessage(upstreamErr), service.AttachedRetryable(upstreamErr)))
 		return
 	}
 	_ = status
@@ -305,13 +317,6 @@ func writeSSE(w http.ResponseWriter, flusher http.Flusher, frame string) error {
 		flusher.Flush()
 	}
 	return nil
-}
-
-func errorCodeOf(err error) string {
-	if err == nil {
-		return "upstream_error"
-	}
-	return "upstream_error"
 }
 
 // handleConsole serves the assembled page, loopback-only like the legacy

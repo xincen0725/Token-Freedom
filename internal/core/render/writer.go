@@ -207,12 +207,14 @@ func (w *ChatStreamWriter) emit(payload map[string]any) {
 	w.frames = append(w.frames, sseFrameJSON(payload, ""))
 }
 
-// ErrorFrame renders a standalone mid-stream error frame, matching the
-// buffered renderer's error event emit.
-func ErrorFrame(message, code, typ string) string {
-	return sseFrameJSON(map[string]any{
-		"error": map[string]any{"code": code, "message": message, "type": typ},
-	}, "")
+// ErrorEventFrame renders the one-frame SSE error that ends a stream
+// already in progress: login's render_chat_stream emits
+// {"error":{"code":...,"message":...,"retryable":...}} followed by the
+// [DONE] terminator (the writer's own error path appends both).
+func ErrorEventFrame(code, message string, retryable bool) string {
+	return sseFrameJSON(map[string]any{"error": map[string]any{
+		"code": code, "message": message, "retryable": retryable,
+	}}, "") + "data: [DONE]\n\n"
 }
 
 // since returns the frames appended since start.

@@ -102,7 +102,16 @@ func TestDirectStreamTMErrorIsTyped(t *testing.T) {
 		Messages: []contracts.Message{{Role: contracts.RoleUser, Content: strPc("hi")}},
 	}
 	err := client.Stream(request, func(contracts.CanonicalEvent) error { return nil })
-	if err == nil || err.Status != 403 {
-		t.Fatalf("err: %v", err)
+	// TM.00001041 is classified through legacy classify_error: the HTTP 403
+	// upstream is a concurrency ceiling (PoolBusy), rendered as 429
+	// pool_busy with Retry-After 5, not passed through as 403.
+	if err == nil || err.Status != 429 || err.Code != "pool_busy" || err.Type != "rate_limit_error" {
+		t.Fatalf("err: %+v", err)
+	}
+	if err.Headers["Retry-After"] != "5" || err.Decision != nil {
+		t.Fatalf("headers=%v decision=%v, want Retry-After 5 and no attached decision", err.Headers, err.Decision)
+	}
+	if !strings.Contains(err.Message, "CodeArts 并发会话已满（每账号 3 个）：concurrency") {
+		t.Fatalf("message: %s", err.Message)
 	}
 }

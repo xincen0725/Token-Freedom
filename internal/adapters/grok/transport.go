@@ -68,7 +68,15 @@ type Account struct {
 
 type refreshLock struct{ sync.Mutex }
 
+// refreshLockInit guards only the lazy creation of refreshMu. Without it two
+// goroutines refreshing the same account each allocate their own lock and
+// both enter the single-use token exchange (data race, measured with -race on
+// TestTwoConcurrentRefreshesDoNotReplayTheToken).
+var refreshLockInit sync.Mutex
+
 func (a *Account) lock() *refreshLock {
+	refreshLockInit.Lock()
+	defer refreshLockInit.Unlock()
 	if a.refreshMu == nil {
 		a.refreshMu = &refreshLock{}
 	}
@@ -187,16 +195,41 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 // the caller sees. 429 supplies its own Retry-After because the upstream
 // sends none.
 func Failure(statusCode int, text string) *UpstreamError {
-	decision := classify.Decide(statusCode, parseAny([]byte(text)), "grok", nil)
+	decision := classify.Decide(statusCode, text, "grok", nil)
 	message := text
 	if len(message) > 300 {
 		message = message[:300]
 	}
+	detail := message
+	if decision.Code == "content_filtered" {
+		// xAI's moderation refusal is a verdict on the prompt, not on the
+		// credential: swapping accounts or retrying is refused identically.
+		// The operator needs to read that it is the conversation text.
+		extracted := classify.ExtractMessage(text)
+		if extracted == "" {
+			if runes := []rune(text); len(runes) > 200 {
+				extracted = string(runes[:200])
+			} else {
+				extracted = text
+			}
+		}
+		out := &UpstreamError{
+			Status: decision.HTTPStatus, Code: decision.Code,
+			Type: decision.ErrorType, Retryable: decision.Retryable,
+			Message: "grok 内容审核拒绝（非密钥/账号失效）：上游安全策略拦截了本轮输入内容，" +
+				"换账号或重试同样会被拒绝。请调整或删减上下文中的敏感内容。上游说明：" + extracted,
+			Decision: &decision,
+		}
+		return out
+	}
 	out := &UpstreamError{
 		Status: decision.HTTPStatus, Code: decision.Code,
 		Type: decision.ErrorType, Retryable: decision.Retryable,
-		Message:  "grok HTTP " + itoa(statusCode) + ": " + message,
+		Message:  "grok HTTP " + itoa(statusCode) + ": " + detail,
 		Decision: &decision,
+	}
+	if statusCode == 429 {
+		out.Headers = map[string]string{"Retry-After": itoa(int(RetryAfterFallback))}
 	}
 	return out
 }
@@ -237,6 +270,6 @@ func parseAny(raw []byte) any {
 
 // AuthFailure is the dead-credential gate.
 func AuthFailure(statusCode int, text string) bool {
-	decision := classify.Decide(statusCode, parseAny([]byte(text)), "grok", nil)
+	decision := classify.Decide(statusCode, text, "grok", nil)
 	return decision.ErrorClass == classify.ClassAuthExpired
 }

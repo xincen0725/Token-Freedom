@@ -129,6 +129,10 @@ type CanonicalEvent struct {
 	Usage        *Usage
 	Error        *EventError
 	FinishReason string
+	// UpstreamModel is the model the upstream says actually served the
+	// chunk (OpenAI chunks carry "model"). Empty when the frame does not
+	// report one (tool calls, error frames, standalone usage).
+	UpstreamModel string
 }
 
 type EventType string

@@ -13,6 +13,7 @@ var eventClasses = map[string]ErrorClass{
 	"model_daily_limit":          ClassQuota,
 	"too_many_sessions":          ClassClientError,
 	"plan_not_activated":         ClassClientError,
+	"seat_not_assigned":          ClassClientError,
 	"model_error":                ClassUpstream5XX,
 	"model_unavailable":          ClassClientError,
 	"invalid_request":            ClassClientError,

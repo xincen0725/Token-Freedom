@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xincen0725/token-freedom/internal/core/classify"
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 )
 
@@ -78,22 +79,34 @@ func (r CollectedResult) HasToolCalls() bool { return len(r.ToolCalls) > 0 }
 // directly (re-exported here for callers reading only render).
 type Usage = contracts.Usage
 
-// UpstreamError surfaces a mid-stream upstream failure (module #2 fills the
-// full code table; the struct shape is frozen here).
+// UpstreamError surfaces a pre-stream or mid-stream upstream failure: the
+// classified gateway envelope (status/code/type/message) plus the
+// retryable flag legacy carried on the event.
 type UpstreamError struct {
+	Status    int
+	Type      string
 	Code      string
 	Message   string
 	Retryable bool
+	// APIError points at the full classified envelope when one exists.
+	APIError *classify.APIError
 }
 
 func (e *UpstreamError) Error() string { return e.Message }
 
-// apiErrorForEvent maps a canonical error event to its gateway error. The
-// full per-platform code table lands with the classify module; the minimal
-// mapping here keeps collect/render behaviour pinned for module #1.
+// apiErrorForEvent maps a canonical error event to its gateway error
+// through the legacy _EVENT_CODES table (unknown codes -> 502 with the
+// original code preserved).
 func apiErrorForEvent(code, message string) error {
-	retryable := code == "upstream_5xx" || code == "quota_exhausted"
-	return &UpstreamError{Code: code, Message: message, Retryable: retryable}
+	classified := classify.APIErrorForEvent(code, message)
+	return &UpstreamError{
+		Status:    classified.Status,
+		Type:      classified.Type,
+		Code:      classified.Code,
+		Message:   classified.Message,
+		Retryable: code == "upstream_5xx" || code == "quota_exhausted" || classified.Status == 429 || classified.Status >= 500,
+		APIError:  classified,
+	}
 }
 
 // sseFrame mirrors legacy _sse: compact JSON (no spaces, non-ASCII escaped

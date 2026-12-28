@@ -12,6 +12,23 @@ import (
 func decide(statusCode int, body any, platform string, headers map[string]string) FailureDecision {
 	platformCode := ExtractCode(body)
 	if platform != "" && platformCode != "" {
+		// xAI answers a content-policy refusal with HTTP 403 and
+		// {"code":"permission-denied","error":"I'm sorry, I can't help with
+		// that request."}. It is a verdict on the prompt text: every account
+		// and exit fails the same way, and the credential is still valid.
+		if platform == "grok" && (platformCode == "permission-denied" || platformCode == "permission_denied") &&
+			grokIsContentModeration(body) {
+			return FailureDecision{
+				ErrorClass:    ClassClientError,
+				HTTPStatus:    400,
+				Code:          "content_filtered",
+				ErrorType:     "invalid_request_error",
+				Retryable:     false,
+				ContractError: true,
+				Action:        ActionNone,
+				PlatformCode:  platformCode,
+			}
+		}
 		if rule, ok := PlatformCodes[platform][platformCode]; ok {
 			// ZCode 3012 is two failures; wording separates the permanent ban.
 			if platform == "zcode" && platformCode == "3012" && zcode3012IsBan(ExtractMessage(body)) {
@@ -97,6 +114,23 @@ func decide(statusCode int, body any, platform string, headers map[string]string
 
 	// Gateway HTML error page on a 4xx is risk control.
 	if statusCode < 500 && LooksLikeHTML(body) {
+		// CodeArts sits behind Huawei CloudWAF, which answers a blocked
+		// request with its own 403 HTML page. That is the edge refusing this
+		// request, not the account being risk-controlled: cooling the account
+		// for ten minutes or rotating to another one only burns healthy
+		// accounts. The client gets a 400 it can act on and nothing is cooled.
+		if platform == "codearts" && statusCode == 403 {
+			return FailureDecision{
+				ErrorClass:    ClassClientError,
+				HTTPStatus:    400,
+				Code:          "waf_blocked",
+				ErrorType:     "invalid_request_error",
+				Retryable:     false,
+				ContractError: true,
+				Action:        ActionNone,
+				PlatformCode:  platformCode,
+			}
+		}
 		return FailureDecision{
 			ErrorClass: ClassRiskControl, HTTPStatus: 403, Code: "risk_control",
 			ErrorType: "permission_error", Retryable: true, Action: ActionCooldown,

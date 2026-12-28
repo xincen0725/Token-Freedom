@@ -61,7 +61,7 @@ func (r *Registry) retryTerminal(
 func (r *Registry) resilientNative(
 	provider *providers.ProviderConfig,
 	model string,
-	emit func(contracts.CanonicalEvent) error,
+	sink *streamSink,
 	attempt func(attemptEmit func(contracts.CanonicalEvent) error) error,
 ) error {
 	var last error
@@ -71,7 +71,7 @@ func (r *Registry) resilientNative(
 			if sinkErr != nil {
 				return sinkErr
 			}
-			if failure := attemptEmit(event); failure != nil {
+			if failure := sink.emit(event); failure != nil {
 				sinkErr = failure
 				return failure
 			}
@@ -88,9 +88,15 @@ func (r *Registry) resilientNative(
 			// upstream verdict to cool on nor something to replay.
 			return &retry.Failure{Message: err.Error()}
 		}
+		// A pre-stream ERROR frame or an already-rendered in-band error
+		// ends the turn logically; whatever the adapter reported after it
+		// (if anything) is not a retryable upstream verdict.
+		if sink.halted() {
+			return &retry.Failure{Message: err.Error()}
+		}
 		return retryFailureOf(err)
 	}
-	failure := retry.ResilientStream(factory, provider.ID, r.retryPolicy(), emit,
+	failure := retry.ResilientStream(factory, provider.ID, r.retryPolicy(), sink.emit,
 		r.retryTerminal(provider, nil, model), r.retrySleep())
 	if failure == nil {
 		return nil

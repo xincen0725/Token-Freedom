@@ -106,8 +106,11 @@ func ExtractMessage(body any) string {
 		return ""
 	}
 	candidates := []any{data["msg"], data["message"], data["detail"]}
-	if err, ok := data["error"].(map[string]any); ok {
-		candidates = append(candidates, err["message"])
+	switch item := data["error"].(type) {
+	case map[string]any:
+		candidates = append(candidates, item["message"])
+	case string:
+		candidates = append(candidates, item)
 	}
 	if payload, ok := data["data"].(map[string]any); ok {
 		candidates = append(candidates, payload["msg"], payload["message"])

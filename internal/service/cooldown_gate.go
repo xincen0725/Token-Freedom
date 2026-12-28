@@ -266,13 +266,11 @@ func decisionOf(err error) *classify.FailureDecision {
 		if native.Decision != nil {
 			return native.Decision
 		}
-		if native.Code == "upstream_error" && native.Status > 0 && native.Status < 500 {
-			// A raw adapter refusal that has not been classified yet (the
-			// vibe/codearts direct clients still answer every HTTP error
-			// with this generic code). Rebuilding it as upstream_5xx from
-			// the code alone would retry a client error and cool the route.
-			return nil
-		}
+		// Vibe and codearts direct errors now arrive classified (gateway
+		// vocabulary codes), and the stateless classifier attaches no
+		// verdict. Rebuild one from the code exactly like legacy
+		// decision_for_code(exc.code or "upstream_error"): transient codes
+		// retry/cool, contract and pool codes do neither.
 		if rebuilt := classify.DecisionForCode(native.Code); rebuilt != nil {
 			return rebuilt
 		}

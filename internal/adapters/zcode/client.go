@@ -23,6 +23,9 @@ type UpstreamError struct {
 	Message   string
 	Retryable bool
 	Cause     error
+	// Headers carries per-error response headers (today Retry-After on a
+	// classified rate limit).
+	Headers map[string]string
 	// Decision is the classified verdict behind this error (legacy
 	// ApiError.decision): the route-level retry executor and the cooldown
 	// gate read it instead of re-deriving one from the code alone, which
