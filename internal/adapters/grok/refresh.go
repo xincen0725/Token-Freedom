@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/xincen0725/token-freedom/internal/core/renewal"
@@ -20,7 +20,31 @@ const (
 	OIDCTokenURL        = OIDCIssuer + "/oauth2/token"
 	ClientID            = "b1a00492-073a-47ea-816f-4c329264a828"
 	RefreshCooldownSecs = 120.0
+	// EarlyInvalidationSecs is the client's early-death margin: a token
+	// counts as expired this long before its stated expiry
+	// (legacy EARLY_INVALIDATION_SECS = 300).
+	EarlyInvalidationSecs = 300.0
 )
+
+// monoOrigin anchors the process-monotonic clock used by the refresh
+// cool-off when no Now hook is injected.
+var monoOrigin = time.Now()
+
+// MonoNow is the process-monotonic clock in seconds.
+func MonoNow() float64 { return time.Since(monoOrigin).Seconds() }
+
+// RenewQuietly ports _renew_quietly: run one refresh attempt and report
+// whether it actually succeeded. Any refusal, cool-off or transport error
+// is swallowed here — a renewal ahead of a request (or after a refused
+// 401) must not turn into the request's own failure; the caller answers
+// from the account's refresh_error / "unauthorized" instead.
+func RenewQuietly(account *Account, pool *Pool, exchange TokenExchanger, nowMono float64) bool {
+	if exchange == nil {
+		return false
+	}
+	_, failure := RefreshAccount(account, pool, exchange, nowMono)
+	return failure == nil
+}
 
 // RefreshCooling marks "a refresh happened moments ago; spending another
 // token now is a waste" — distinct from a failure so callers can tell
@@ -168,9 +192,13 @@ func RefreshAccount(account *Account, pool *Pool, exchange TokenExchanger, nowMo
 			// The verdict comes from the shared policy, never from a
 			// substring test of our own: "invalid_grant" from a proxy
 			// echoing the request back must not convict the account.
-			if attempt == 0 && renewal.IsTerminal(body) &&
-				pool != nil && pool.Reload() && AdoptRotatedToken(pool.Accounts(), account, tried) {
-				continue
+			// Legacy _adopt_rotated_token re-reads load_accounts()
+			// unconditionally (not only when the pool had rows loaded).
+			if attempt == 0 && renewal.IsTerminal(body) && pool != nil {
+				pool.ReloadQuiet()
+				if AdoptRotatedToken(pool.Accounts(), account, tried) {
+					continue
+				}
 			}
 			if renewal.IsTerminal(body) {
 				account.RefreshRevoked = true
@@ -219,19 +247,52 @@ func RefreshAccount(account *Account, pool *Pool, exchange TokenExchanger, nowMo
 	}
 }
 
-// AccountExpired reports the legacy -60s early expiry.
+// AccountExpired reports the legacy EARLY_INVALIDATION_SECS (300 s) early
+// expiry; an account with no stated expiry is never expired.
 func AccountExpired(account *Account) bool {
 	if account.ExpiresAt == 0 {
 		return false
 	}
-	return account.ExpiresAt-60.0 <= float64(time.Now().UnixNano())/1e9
+	return account.ExpiresAt-EarlyInvalidationSecs <= float64(time.Now().UnixNano())/1e9
+}
+
+// Snapshot returns a consistent copy of the account while a renewal may be
+// mutating it in another goroutine. RefreshAccount holds this same lock for
+// the whole exchange, so a snapshot taken during an in-flight refresh waits
+// for it and sees either the old or the rotated credential, never half.
+func (a *Account) Snapshot() Account {
+	lock := a.lock()
+	lock.Lock()
+	defer lock.Unlock()
+	return *a
 }
 
 // Pool is the state.json account pool. A missing or unreadable file is
 // an empty pool, never an error: the gateway boots even with no account.
+// A pool is shared by every goroutine serving the provider, so all access
+// goes through mu; Accounts hands out copies that carry no refresh lock
+// (locks belong to the live rows held by the gateway, not to snapshots).
 type Pool struct {
+	mu       sync.Mutex
 	path     string
 	accounts []Account
+}
+
+// StatePath resolves the grok account store: TF_GROK_STATE, else
+// $APIHUB_DATA_DIR/grok/state.json, else data/grok/state.json (legacy
+// accounts_dir()/state.json).
+func StatePath(accountFile string) string {
+	if accountFile != "" {
+		return accountFile
+	}
+	if path := os.Getenv("TF_GROK_STATE"); path != "" {
+		return path
+	}
+	root := os.Getenv("APIHUB_DATA_DIR")
+	if root == "" {
+		root = "data"
+	}
+	return filepath.Join(root, "grok", "state.json")
 }
 
 // NewPool loads the pool from the state file.
@@ -241,8 +302,18 @@ func NewPool(statePath string) *Pool {
 	return pool
 }
 
-// Accounts returns the current rows.
-func (p *Pool) Accounts() []Account { return p.accounts }
+// Accounts returns a copy of the current rows (each copy has no refresh
+// lock: the per-account lock exists only on the live Account pointers).
+func (p *Pool) Accounts() []Account {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]Account, len(p.accounts))
+	for index, account := range p.accounts {
+		account.refreshMu = nil
+		out[index] = account
+	}
+	return out
+}
 
 // Path exposes the state file location.
 func (p *Pool) Path() string { return p.path }
@@ -251,24 +322,36 @@ func (p *Pool) Path() string { return p.path }
 // like a pool.
 func (p *Pool) Reload() bool {
 	p.reload()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return len(p.accounts) > 0
 }
 
+// ReloadQuiet re-reads the file without reporting whether it held rows
+// (legacy _adopt_rotated_token re-reads unconditionally).
+func (p *Pool) ReloadQuiet() { p.reload() }
+
 func (p *Pool) reload() {
-	p.accounts = []Account{}
-	if p.path == "" {
-		return
-	}
+	accounts := []Account{}
 	raw, err := os.ReadFile(p.path)
-	if err != nil {
+	if err != nil || p.path == "" {
+		p.mu.Lock()
+		p.accounts = accounts
+		p.mu.Unlock()
 		return
 	}
 	var doc map[string]any
 	if json.Unmarshal(raw, &doc) != nil {
+		p.mu.Lock()
+		p.accounts = accounts
+		p.mu.Unlock()
 		return
 	}
 	rows, ok := doc["accounts"].(map[string]any)
 	if !ok {
+		p.mu.Lock()
+		p.accounts = accounts
+		p.mu.Unlock()
 		return
 	}
 	for uid, rowValue := range rows {
@@ -299,19 +382,34 @@ func (p *Pool) reload() {
 		} else {
 			account.Quota = map[string]any{}
 		}
-		p.accounts = append(p.accounts, account)
+		accounts = append(accounts, account)
 	}
+	p.mu.Lock()
+	p.accounts = accounts
+	p.mu.Unlock()
 }
 
 // Upsert replaces the row with this uid (or appends) and persists.
 func (p *Pool) Upsert(account Account) error {
+	p.mu.Lock()
+	found := false
 	for index := range p.accounts {
 		if p.accounts[index].UID == account.UID {
+			if p.accounts[index].refreshMu != nil {
+				// Keep the live lock identity: other goroutines hold it.
+				lock := p.accounts[index].refreshMu
+				account.refreshMu = lock
+			}
 			p.accounts[index] = account
-			return p.Save()
+			found = true
+			break
 		}
 	}
-	p.accounts = append(p.accounts, account)
+	if !found {
+		account.refreshMu = nil
+		p.accounts = append(p.accounts, account)
+	}
+	p.mu.Unlock()
 	return p.Save()
 }
 
@@ -320,33 +418,30 @@ func (p *Pool) Save() error {
 	if p.path == "" {
 		return nil
 	}
+	p.mu.Lock()
 	rows := map[string]any{}
 	for _, account := range p.accounts {
 		rows[account.UID] = map[string]any{
-			"access_token":  account.AccessToken,
-			"refresh_token": account.RefreshToken,
-			"user_id":       account.UserID,
-			"team_id":       account.TeamID,
-			"email":         account.Email,
-			"label":         account.Label,
-			"enabled":       account.Enabled,
-			"expires_at":    account.ExpiresAt,
-			"agent_id":      account.AgentID,
-			"egress_id":     account.EgressID,
-			"proxy":         account.Proxy,
-			// Persisted, not derived: a revocation is an event the issuer
-			// told us once, and the only other trace is a token string
-			// that still looks usable.
+			"access_token":       account.AccessToken,
+			"refresh_token":      account.RefreshToken,
+			"user_id":            account.UserID,
+			"team_id":            account.TeamID,
+			"email":              account.Email,
+			"label":              account.Label,
+			"enabled":            account.Enabled,
+			"expires_at":         account.ExpiresAt,
+			"agent_id":           account.AgentID,
+			"egress_id":          account.EgressID,
+			"proxy":              account.Proxy,
 			"refresh_revoked":    account.RefreshRevoked,
 			"refresh_revoked_at": account.RefreshRevokedAt,
 			"refresh_error":      account.RefreshError,
-			// Persisted for the same reason: a restart must not re-serve
-			// an account whose rolling window is still spent.
 			"quota_paused_until": account.QuotaPausedUntil,
 			"quota":              account.Quota,
 		}
 	}
 	raw, err := json.MarshalIndent(map[string]any{"accounts": rows}, "", " ")
+	p.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -363,5 +458,3 @@ func floatOf(value any) float64 {
 	number, _ := asFloat(value)
 	return number
 }
-
-var _ = strings.TrimSpace

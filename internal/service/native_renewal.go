@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/xincen0725/token-freedom/internal/adapters/codearts"
+	"github.com/xincen0725/token-freedom/internal/adapters/grok"
 	"github.com/xincen0725/token-freedom/internal/adapters/vibe"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
 )
@@ -20,6 +21,7 @@ type nativeRenewalPools struct {
 	mu      sync.Mutex
 	vibe    map[string]*vibeLive
 	codeart map[string]*codeartsLive
+	grok    map[string]*grokLive
 }
 
 type vibeLive struct {
@@ -34,6 +36,15 @@ type codeartsLive struct {
 	stateFile string // "" = no on-disk owner
 }
 
+// grokLive is the gateway-live grok login: one Account mutated in place by
+// renewals under its own refresh lock, plus the shared state pool that
+// adoption reloads and rotations are written back to.
+type grokLive struct {
+	account  *grok.Account
+	pool     *grok.Pool
+	exchange grok.TokenExchanger
+}
+
 var (
 	nativePoolsMu sync.Mutex
 	nativePools   = map[*Registry]*nativeRenewalPools{}
@@ -44,14 +55,25 @@ var (
 	// CodeartsRenewTransport overrides the production STS transport for one
 	// provider id. Nil keeps real HTTP.
 	CodeartsRenewTransport = map[string]codearts.Transport{}
+	// GrokRenewExchanger overrides the production OAuth refresh exchange for
+	// one provider id (tests and an in-process issuer). Nil keeps real HTTP
+	// to OIDCTokenURL through the account's own exit.
+	GrokRenewExchanger = map[string]grok.TokenExchanger{}
 )
+
+// grokExchangerFunc adapts a closure to grok.TokenExchanger.
+type grokExchangerFunc func(form map[string]string) (*grok.ExchangeResult, error)
+
+func (f grokExchangerFunc) Exchange(form map[string]string) (*grok.ExchangeResult, error) {
+	return f(form)
+}
 
 func (r *Registry) renewalPools() *nativeRenewalPools {
 	nativePoolsMu.Lock()
 	defer nativePoolsMu.Unlock()
 	pools := nativePools[r]
 	if pools == nil {
-		pools = &nativeRenewalPools{vibe: map[string]*vibeLive{}, codeart: map[string]*codeartsLive{}}
+		pools = &nativeRenewalPools{vibe: map[string]*vibeLive{}, codeart: map[string]*codeartsLive{}, grok: map[string]*grokLive{}}
 		nativePools[r] = pools
 	}
 	return pools
@@ -178,5 +200,58 @@ func (r *Registry) codeartsLive(provider *providers.ProviderConfig) *codeartsLiv
 		_ = codearts.PersistAccount(path, account)
 	}
 	pools.codeart[provider.ID] = live
+	return live
+}
+
+// attachGrokRenewal wires the shared live login, pool and exchanger onto a
+// per-turn grok client. Only a login loaded from an owned state file is
+// renewable; the TF_GROK_BUNDLE smoke credential (and an absent/empty
+// state file) stays a single-shot sender.
+func (r *Registry) attachGrokRenewal(client *grok.Client, provider *providers.ProviderConfig) {
+	live := r.grokLive(provider)
+	if live == nil {
+		return
+	}
+	client.Live = live.account
+	client.Pool = live.pool
+	client.Exchange = live.exchange
+}
+
+func (r *Registry) grokLive(provider *providers.ProviderConfig) *grokLive {
+	pools := r.renewalPools()
+	pools.mu.Lock()
+	defer pools.mu.Unlock()
+	if live, ok := pools.grok[provider.ID]; ok {
+		return live
+	}
+	statePath := grok.StatePath(provider.AccountFile)
+	if _, err := os.Stat(statePath); err != nil {
+		return nil
+	}
+	pool := grok.NewPool(statePath)
+	rows := pool.Accounts()
+	chosen := -1
+	for index := range rows {
+		status := grok.StatusOf(&rows[index])
+		if status == "ready" || status == "quota" {
+			chosen = index
+			break
+		}
+	}
+	if chosen < 0 {
+		return nil
+	}
+	live := &grokLive{pool: pool}
+	account := rows[chosen]
+	live.account = &account
+	if injected, ok := GrokRenewExchanger[provider.ID]; ok && injected != nil {
+		live.exchange = injected
+	} else {
+		live.exchange = grokExchangerFunc(func(form map[string]string) (*grok.ExchangeResult, error) {
+			proxy := live.account.Snapshot().Proxy
+			return (&grok.HTTPExchanger{Proxy: proxy}).Exchange(form)
+		})
+	}
+	pools.grok[provider.ID] = live
 	return live
 }

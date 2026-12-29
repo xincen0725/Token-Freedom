@@ -472,6 +472,7 @@ func (r *Registry) forwardGrok(
 ) (int, error) {
 	sink := newStreamSink(model, out)
 	client := grokClientFromConfig(provider)
+	r.attachGrokRenewal(client, provider)
 	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr

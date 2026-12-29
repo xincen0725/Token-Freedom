@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/xincen0725/token-freedom/internal/adapters/grok"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
 	"github.com/xincen0725/token-freedom/internal/core/retry"
 )
@@ -74,10 +75,21 @@ func nativeRegistry(t *testing.T, platform, kind, model string, upstream *native
 		t.Setenv("TF_VIBE_BUNDLE", `{"id_token":"signed","org_id":"org-1","workspace_id":"ws-1"}`)
 	case "codearts-native":
 		t.Setenv("TF_CODEARTS_BUNDLE", `{"access_key":"ak","secret_key":"sk","security_token":"st"}`)
+	case "grok-native":
+		t.Setenv("TF_GROK_BUNDLE", `{"access_token":"grok-bundle-token","agent_id":"agent-smoke"}`)
+	}
+	base := server.URL
+	if platform == "grok" {
+		// grok's Client posts to its fixed production base (legacy module
+		// constant); the test serves the scripted upstream by pointing the
+		// adapter's base at it for the duration of the test.
+		previous := grok.BaseURL
+		grok.BaseURL = server.URL
+		t.Cleanup(func() { grok.BaseURL = previous })
 	}
 	config := providers.ProviderConfig{
 		ID: platform, Platform: platform, Realm: "intl", Kind: kind,
-		BaseURL: server.URL, Models: []string{model}, Enabled: true,
+		BaseURL: base, Models: []string{model}, Enabled: true,
 		MaxRPM: 30, TimeoutSeconds: 5, HealthPath: "/health",
 	}
 	config.Normalise()

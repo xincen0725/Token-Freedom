@@ -18,7 +18,6 @@ import (
 
 // Wire constants from the legacy adapter.
 const (
-	BaseURL          = "https://cli-chat-proxy.grok.com/v1"
 	ClientVersion    = "1.0.20"
 	ClientIdentifier = "grok-shell"
 	// RETRY_AFTER_FALLBACK supplies the missing Retry-After on 429: the
@@ -26,6 +25,10 @@ const (
 	// retries in a tight loop against a window that is still closed.
 	RetryAfterFallback = 20.0
 )
+
+// BaseURL is the CLI chat proxy base. A variable only so an in-process
+// test can point it at a scripted server; production never reassigns it.
+var BaseURL = "https://cli-chat-proxy.grok.com/v1"
 
 // UpstreamError is the shared platform failure envelope (zcode alias).
 type UpstreamError = zcode.UpstreamError
@@ -154,10 +157,93 @@ func (t *HTTPTransport) Do(method, url string, headers map[string]string, body [
 type Client struct {
 	Account   Account
 	Transport Transport
+	// Exchange enables renewal: a pre-turn refresh when the stored token is
+	// expired and renewable, and one refresh after a second consecutive
+	// 401. nil disables renewal (the free same-token replay still happens).
+	Exchange TokenExchanger
+	// Pool is the state pool a renewal adopts a sibling's rotation from and
+	// the rotated account is written back to. May be nil.
+	Pool *Pool
+	// Now is the monotonic clock in seconds for the refresh cool-off; nil
+	// uses MonoNow.
+	Now func() float64
+	// Persist overrides the pool write-back after a renewal attempt.
+	Persist func(Account)
+	// Live, when non-nil, is the account shared across turns (the gateway
+	// mutates it in place on renewal); Account is then ignored.
+	Live *Account
 }
 
-// Stream builds the Responses body, sends it with the fingerprint
-// headers, and decodes the SSE event stream.
+func (c *Client) nowMono() float64 {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return MonoNow()
+}
+
+func (c *Client) targetAccount() *Account {
+	if c.Live != nil {
+		return c.Live
+	}
+	return &c.Account
+}
+
+// renewQuietly runs one refresh attempt for target and writes the outcome
+// back when it is worth persisting (a recorded revocation, or a rotated
+// access token). It reports whether the renewal actually succeeded; every
+// failure is swallowed, as in legacy _renew_quietly / renew_account.
+func (c *Client) renewQuietly(target *Account) bool {
+	if c.Exchange == nil {
+		return false
+	}
+	ok := RenewQuietly(target, c.Pool, c.Exchange, c.nowMono())
+	snapshot := target.Snapshot()
+	if snapshot.RefreshRevoked || snapshot.AccessToken != "" {
+		if c.Persist != nil {
+			c.Persist(snapshot)
+		} else if c.Pool != nil {
+			_ = c.Pool.Upsert(snapshot)
+		}
+	}
+	return ok
+}
+
+// view is the per-request account face the wire headers are built from.
+// Legacy stream sets model_override to the requested model and
+// conversation_id to the request's session (or keeps the account's own, or
+// mints cid-<uuid>) before the attempts; both ride every attempt's headers.
+func view(account Account, model, conversationID string) Account {
+	account.ModelOverride = model
+	account.ConversationID = conversationID
+	return account
+}
+
+func transportError(transportErr error) *UpstreamError {
+	return &UpstreamError{
+		Status: 502, Code: "upstream_error", Type: "upstream_error",
+		Message:   "grok transport: " + transportErr.Error(),
+		Retryable: true, Cause: transportErr,
+	}
+}
+
+// Stream builds the Responses body, sends it with the fingerprint headers,
+// and decodes the SSE event stream.
+//
+// The 401 policy follows legacy GrokNativeClient.stream:
+//   - an expired (300 s early margin) and renewable account is refreshed
+//     before the turn; the failure is swallowed and the turn proceeds;
+//   - the first 401 is replayed with the SAME token for free (a 401 means
+//     no turn started upstream, while a refresh spends a single-use token);
+//   - a second 401 triggers one quiet refresh, then the request is replayed
+//     with the new token. When the account is not renewable or the refresh
+//     failed, the turn fails as the legacy _failure(401, refresh_error or
+//     "unauthorized");
+//   - any other >=400 answer is classified by Failure; other outcomes are
+//     decoded as SSE and emitted.
+//
+// Deliberate difference from legacy: when the post-renewal replay itself
+// answers >=400, legacy feeds the error body to its SSE parser and yields
+// nothing; here it is classified by Failure so the caller reads the truth.
 func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.CanonicalEvent) error) *UpstreamError {
 	body := BuildBody(request, nil)
 	payload, err := json.Marshal(body)
@@ -168,26 +254,75 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 	if transport == nil {
 		transport = &HTTPTransport{Timeout: 0}
 	}
-	response, transportErr := transport.Do("POST", BaseURL+"/responses", Headers(c.Account), payload)
-	if transportErr != nil {
-		return &UpstreamError{
-			Status: 502, Code: "upstream_error", Type: "upstream_error",
-			Message:   "grok transport error: " + transportErr.Error(),
-			Retryable: true, Cause: transportErr,
+	url := BaseURL + "/responses"
+	target := c.targetAccount()
+	account := target.Snapshot()
+	conversationID := account.ConversationID
+	if request.Metadata.SessionID != "" {
+		conversationID = request.Metadata.SessionID
+	} else if conversationID == "" {
+		conversationID = "cid-" + uuid4()
+	}
+	if c.Exchange != nil && AccountExpired(&account) && account.Renewable() {
+		c.renewQuietly(target)
+	}
+	send := func() (*Response, *UpstreamError) {
+		head := Headers(view(target.Snapshot(), request.Model, conversationID))
+		response, transportErr := transport.Do("POST", url, head, payload)
+		if transportErr != nil {
+			return nil, transportError(transportErr)
 		}
+		return response, nil
 	}
-	if response.StatusCode >= 400 {
-		return Failure(response.StatusCode, string(response.Body))
+	handle := func(response *Response, emit func(contracts.CanonicalEvent) error) *UpstreamError {
+		if response.StatusCode >= 400 {
+			return Failure(response.StatusCode, string(response.Body))
+		}
+		return c.emitEvents(response.Body, emit)
 	}
-	for _, chunk := range splitGrokSSE(string(response.Body)) {
+	for attempt := 0; attempt < 2; attempt++ {
+		response, upErr := send()
+		if upErr != nil {
+			return upErr
+		}
+		if response.StatusCode == 401 {
+			if attempt == 0 {
+				// Free same-token replay: a mangled header or a proxy
+				// rewrite answers 401 too, and no turn started upstream.
+				continue
+			}
+			renewed := false
+			current := target.Snapshot()
+			if c.Exchange != nil && current.Renewable() {
+				renewed = c.renewQuietly(target)
+			}
+			if !renewed {
+				message := target.Snapshot().RefreshError
+				if message == "" {
+					message = "unauthorized"
+				}
+				return Failure(401, message)
+			}
+			retry, retryErr := send()
+			if retryErr != nil {
+				return retryErr
+			}
+			return handle(retry, emit)
+		}
+		return handle(response, emit)
+	}
+	// Unreachable: both attempts return above.
+	return &UpstreamError{Status: 502, Code: "upstream_error", Type: "upstream_error", Message: "grok stream exhausted attempts"}
+}
+
+func (c *Client) emitEvents(raw []byte, emit func(contracts.CanonicalEvent) error) *UpstreamError {
+	for _, chunk := range splitGrokSSE(string(raw)) {
 		for _, event := range EventsFromSSE(chunk) {
 			if err := emit(event); err != nil {
 				return &UpstreamError{Status: 502, Code: "upstream_error", Message: err.Error(), Cause: err}
 			}
 		}
 	}
-	// The terminal frame carries done; a stream that produced content but
-	// no terminal still closes with a done mirroring the legacy loop.
 	return nil
 }
 
@@ -196,9 +331,12 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 // sends none.
 func Failure(statusCode int, text string) *UpstreamError {
 	decision := classify.Decide(statusCode, text, "grok", nil)
+	// Legacy slices the upstream text by characters: text[:300] for the
+	// message and text[:200] for the moderation detail.
+	runes := []rune(text)
 	message := text
-	if len(message) > 300 {
-		message = message[:300]
+	if len(runes) > 300 {
+		message = string(runes[:300])
 	}
 	detail := message
 	if decision.Code == "content_filtered" {
