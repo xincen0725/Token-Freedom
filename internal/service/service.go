@@ -352,6 +352,7 @@ func (r *Registry) forwardVibe(
 ) (int, error) {
 	sink := newStreamSink(model, out)
 	client := vibeClientFromConfig(provider)
+	r.attachVibeRenewal(client, provider)
 	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr
@@ -364,14 +365,23 @@ func (r *Registry) forwardVibe(
 func vibeClientFromConfig(provider *providers.ProviderConfig) *vibe.Client {
 	account := vibe.Account{}
 	if bundle := os.Getenv("TF_VIBE_BUNDLE"); bundle != "" {
-		var doc map[string]string
+		var doc map[string]any
 		if json.Unmarshal([]byte(bundle), &doc) == nil {
-			account.IDToken = doc["id_token"]
-			if account.IDToken == "" {
-				account.IDToken = doc["access_token"]
+			fields := vibe.AccountFromBundle(doc)
+			account = vibe.Account{
+				AccessToken: fields.AccessToken, RefreshToken: fields.RefreshToken,
+				IDToken: fields.IDToken, OrgID: fields.OrgID, WorkspaceID: fields.WorkspaceID,
+				Subject: fields.Subject, Email: fields.Email, Label: fields.Label,
+				ExpiresAt: fields.ExpiresAt, EgressID: fields.EgressID, Proxy: fields.Proxy,
+				RefreshRevoked: fields.RefreshRevoked, RefreshRevokedAt: fields.RefreshRevokedAt,
+				Enabled: true,
 			}
-			account.OrgID = doc["org_id"]
-			account.WorkspaceID = doc["workspace_id"]
+			if text, ok := doc["uid"].(string); ok {
+				account.UID = text
+			}
+			if account.IDToken == "" {
+				account.IDToken = account.AccessToken
+			}
 		}
 	}
 	if account.IDToken == "" {
@@ -398,6 +408,7 @@ func (r *Registry) forwardCodearts(
 ) (int, error) {
 	sink := newStreamSink(model, out)
 	client := codeartsClientFromConfig(provider)
+	r.attachCodeartsRenewal(client, provider)
 	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr
@@ -410,13 +421,40 @@ func (r *Registry) forwardCodearts(
 func codeartsClientFromConfig(provider *providers.ProviderConfig) *codearts.Client {
 	account := codearts.Account{}
 	if bundle := os.Getenv("TF_CODEARTS_BUNDLE"); bundle != "" {
-		var doc map[string]string
+		var doc map[string]any
 		if json.Unmarshal([]byte(bundle), &doc) == nil {
-			account.AccessKey = doc["access_key"]
-			account.SecretKey = doc["secret_key"]
-			account.SecurityToken = doc["security_token"]
+			if text, ok := doc["access_key"].(string); ok {
+				account.AccessKey = text
+			}
+			if text, ok := doc["secret_key"].(string); ok {
+				account.SecretKey = text
+			}
+			if text, ok := doc["security_token"].(string); ok {
+				account.SecurityToken = text
+			}
+			if text, ok := doc["refresh_token"].(string); ok {
+				account.RefreshToken = text
+			}
+			if text, ok := doc["account_id"].(string); ok {
+				account.AccountID = text
+			}
+			if text, ok := doc["pkce_verifier"].(string); ok {
+				account.PKCEVerifier = text
+			}
+			if raw, ok := doc["expires_at"].(float64); ok {
+				account.ExpiresAt = raw
+			}
+			if raw, ok := doc["dpop"].(map[string]any); ok {
+				private, _ := raw["private_jwk"].(map[string]any)
+				public, _ := raw["public_jwk"].(map[string]any)
+				if len(private) > 0 {
+					account.DPoP = &codearts.DPoPKeyPair{PrivateJWK: private, PublicJWK: public}
+					account.HasDpop = true
+				}
+			}
 		}
 	}
+	account.Enabled = true
 	client := &codearts.Client{BaseURL: provider.BaseURL, Account: account}
 	if provider.TimeoutSeconds > 0 {
 		client.Transport = &zcode.HTTPTransport{Timeout: time.Duration(provider.TimeoutSeconds * float64(time.Second))}

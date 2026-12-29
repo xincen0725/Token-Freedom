@@ -61,6 +61,14 @@ type Client struct {
 	BaseURL   string
 	Account   Account
 	Transport Transport
+	// Renewer owns this account's refresh flow. nil disables renewal: the
+	// client then never spends a single-use refresh token.
+	Renewer *Renewer
+	// Live, when non-nil with a Renewer wired, is the shared account the
+	// gateway mutates across turns; Account is then only a fallback copy.
+	// Adapter tests that drive a one-shot client leave it nil and have
+	// their own Account value rotated in place.
+	Live *Account
 }
 
 func (c *Client) chatURL() string {
@@ -71,8 +79,47 @@ func (c *Client) chatURL() string {
 	return strings.TrimRight(base, "/") + "/chat/completions"
 }
 
+// transportError is the classified shape of a transport failure: 502
+// upstream_error in the gateway vocabulary, no attached decision.
+func (c *Client) transportError(transportErr error) *UpstreamError {
+	message := "vibe transport: " + reflectTypeName(transportErr) + ": " + transportErr.Error()
+	if timeout, ok := transportErr.(interface{ Timeout() bool }); ok && timeout.Timeout() {
+		message = "vibe upstream timed out (unknown): " + reflectTypeName(transportErr)
+	}
+	return &UpstreamError{
+		Status: 502, Code: "upstream_error", Type: "upstream_error",
+		Message: message, Cause: transportErr,
+	}
+}
+
+// unavailableExpiry is the legacy tail of the pre-turn renewal attempt: an
+// expired account that is still not serviceable names the real fix
+// (re-login) instead of spending two requests to collect a 401.
+func unavailableExpiry(account Account) *UpstreamError {
+	label := account.Label
+	if label == "" {
+		uid := account.UID
+		if len(uid) > 12 {
+			uid = uid[:12]
+		}
+		label = uid
+	}
+	return &UpstreamError{
+		Status: 401, Code: "invalid_api_key", Type: "authentication_error",
+		Message: "vibe 账号令牌已过期且无法自动续期（刷新令牌被拒或无刷新令牌），需重新登录：" + label,
+	}
+}
+
 // Stream builds the A-face body, sends it with the tenant headers, and
 // frames the response through the shared Driver.
+//
+// Renewal follows legacy VibeNativeClient.stream when a Renewer is wired:
+//   - an expired account (expires_at stated and within 60 s) is renewed
+//     before the turn; a failed renewal is not fatal, but an account that
+//     is still unserviceable afterwards raises Unauthorized naming re-login;
+//   - a 401 on a renewing account is answered by one _renew and one replay
+//     of the same request with the refreshed bearer; the replay's answer
+//     is final (no second renewal).
 func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.CanonicalEvent) error) *UpstreamError {
 	body := BuildBody(request, nil)
 	payload, err := json.Marshal(body)
@@ -83,15 +130,43 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 	if transport == nil {
 		transport = &zcode.HTTPTransport{Timeout: 120 * time.Second}
 	}
-	response, transportErr := transport.Do("POST", c.chatURL(), Headers(c.Account), payload)
-	if transportErr != nil {
-		message := "vibe transport: " + reflectTypeName(transportErr) + ": " + transportErr.Error()
-		if timeout, ok := transportErr.(interface{ Timeout() bool }); ok && timeout.Timeout() {
-			message = "vibe upstream timed out (unknown): " + reflectTypeName(transportErr)
+	account := c.Account
+	if c.Renewer != nil {
+		target := &c.Account
+		if c.Live != nil {
+			target = c.Live
 		}
-		return &UpstreamError{
-			Status: 502, Code: "upstream_error", Type: "upstream_error",
-			Message: message, Cause: transportErr,
+		account = c.Renewer.Snapshot(target)
+		now := c.Renewer.now()
+		if account.expiredAt(now) {
+			if account.RefreshToken != "" {
+				c.Renewer.Renew(target)
+				account = c.Renewer.Snapshot(target)
+			}
+			if !account.serviceableAt(c.Renewer.now()) {
+				return unavailableExpiry(account)
+			}
+		}
+	}
+	response, transportErr := transport.Do("POST", c.chatURL(), Headers(account), payload)
+	if transportErr != nil {
+		return c.transportError(transportErr)
+	}
+	if response.StatusCode == 401 && c.Renewer != nil && account.RefreshToken != "" {
+		// One refresh, one replay. The replay's outcome is final: a second
+		// 401 is classified below and never starts another token exchange.
+		target := &c.Account
+		if c.Live != nil {
+			target = c.Live
+		}
+		// The refresh token this turn presented is what a sibling renewal
+		// will have rotated away; passing it collapses concurrent 401s
+		// into one exchange.
+		c.Renewer.Renew(target, account.RefreshToken)
+		account = c.Renewer.Snapshot(target)
+		response, transportErr = transport.Do("POST", c.chatURL(), Headers(account), payload)
+		if transportErr != nil {
+			return c.transportError(transportErr)
 		}
 	}
 	if response.StatusCode >= 400 {

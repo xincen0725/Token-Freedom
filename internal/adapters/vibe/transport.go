@@ -25,6 +25,34 @@ type Account struct {
 	ExpiresAt    float64
 	EgressID     string
 	Proxy        string
+	// RefreshRevoked records that the issuer answered invalid_grant /
+	// revoked / invalid_token for the current refresh token. The stamp is
+	// the cool-off expiry: after renewal.RevokeRetryAfter one probe is
+	// allowed again, so a misread verdict can heal.
+	RefreshRevoked   bool
+	RefreshRevokedAt float64
+	// RenewExit is the proxy line ("" = direct) that last renewed the
+	// account successfully.
+	RenewExit string
+}
+
+// expiredAt mirrors VibeAccount.expired: a token with no stated expiry is
+// not expired; otherwise it is expired from 60 s before its death instant.
+func (a Account) expiredAt(now float64) bool {
+	if a.ExpiresAt == 0 {
+		return false
+	}
+	return a.ExpiresAt-60.0 <= now
+}
+
+// serviceableAt mirrors renewal.serviceable for the direct path: an
+// unexpired (or timeless) account serves; an expired one serves only while
+// it has a refresh token and no recorded revocation verdict.
+func (a Account) serviceableAt(now float64) bool {
+	if a.ExpiresAt == 0 || a.ExpiresAt-60.0 > now {
+		return true
+	}
+	return a.RefreshToken != "" && !a.RefreshRevoked
 }
 
 // Usable reports whether the account can serve a turn at all: a token

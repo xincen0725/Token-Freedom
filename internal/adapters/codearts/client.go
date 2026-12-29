@@ -34,6 +34,12 @@ type Client struct {
 	BaseURL   string
 	Account   Account
 	Transport Transport
+	// Renewer owns this account's STS refresh flow. nil disables renewal:
+	// the client then sends the credential once and classifies the answer.
+	Renewer *Renewer
+	// Live, when non-nil with a Renewer wired, is the shared account the
+	// gateway mutates across turns; Account is then only a fallback copy.
+	Live *Account
 }
 
 func (c *Client) chatURL() string {
@@ -43,31 +49,16 @@ func (c *Client) chatURL() string {
 	return HostIntl + ChatPath
 }
 
-// Stream builds the plain OpenAI body, sends it with signed auth and
-// the business identity headers, and frames the response through the
-// shared Driver (business errors dressed as terminators included).
-//
-// Error envelopes follow legacy classify_error for HTTP>=400; a 2xx
-// answer is replayed through the checked generator so an empty stream
-// or a silent model substitution becomes a typed failure.
-func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.CanonicalEvent) error) *UpstreamError {
-	body := BuildBody(request, request.Model, nil, nil)
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return &UpstreamError{Status: 500, Code: "internal_error", Message: err.Error()}
-	}
-	transport := c.Transport
-	if transport == nil {
-		transport = &zcode.HTTPTransport{Timeout: 120 * time.Second}
-	}
-	sessionID := SessionIDFor(c.Account)
+// signedHeaders builds the business identity headers plus the SDK-HMAC
+// signature for the given credentials and request URL.
+func signedHeaders(account Account, url string, payload []byte) map[string]string {
+	sessionID := SessionIDFor(account)
 	identity := IdentityHeaders("", sessionID, "")
-	url := c.chatURL()
 	signing := SignRequest(
 		SigningAccount{
-			AccessKey:     c.Account.AccessKey,
-			SecretKey:     c.Account.SecretKey,
-			SecurityToken: c.Account.SecurityToken,
+			AccessKey:     account.AccessKey,
+			SecretKey:     account.SecretKey,
+			SecurityToken: account.SecurityToken,
 		},
 		"POST", url, payload, "application/json", SDKDate(time.Now()),
 	)
@@ -78,12 +69,74 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 	for key, value := range signing {
 		headers[key] = value
 	}
-	response, transportErr := transport.Do("POST", url, headers, payload)
+	return headers
+}
+
+func transportFailure(transportErr error) *UpstreamError {
+	return &UpstreamError{
+		Status: 502, Code: "upstream_error", Type: "upstream_error",
+		Message: "codearts transport: " + transportErr.Error(),
+		Cause:   transportErr,
+	}
+}
+
+// Stream builds the plain OpenAI body, sends it with signed auth and
+// the business identity headers, and frames the response through the
+// shared Driver (business errors dressed as terminators included).
+//
+// Error envelopes follow legacy classify_error for HTTP>=400; a 2xx
+// answer is replayed through the checked generator so an empty stream
+// or a silent model substitution becomes a typed failure.
+//
+// Renewal follows legacy CodeartsNativeClient when a Renewer is wired:
+// an expired STS credential is refreshed before the turn (under the
+// per-account lock), a 401 from the chat edge triggers one refresh and one
+// re-signed replay of the same request, and the replay's answer is final.
+// A failed pre-turn or 401 refresh surfaces its typed renew failure.
+func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.CanonicalEvent) error) *UpstreamError {
+	body := BuildBody(request, request.Model, nil, nil)
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return &UpstreamError{Status: 500, Code: "internal_error", Message: err.Error()}
+	}
+	transport := c.Transport
+	if transport == nil {
+		transport = &zcode.HTTPTransport{Timeout: 120 * time.Second}
+	}
+	url := c.chatURL()
+	account := c.Account
+	if c.Renewer != nil {
+		target := &c.Account
+		if c.Live != nil {
+			target = c.Live
+		}
+		if renewedErr := c.Renewer.EnsureFresh(target); renewedErr != nil {
+			if failure, ok := renewedErr.(*RenewFailure); ok {
+				return failure.UpstreamError()
+			}
+			return &UpstreamError{Status: 502, Code: "upstream_error", Type: "upstream_error", Message: renewedErr.Error()}
+		}
+		account = c.Renewer.Snapshot(target)
+	}
+	response, transportErr := transport.Do("POST", url, signedHeaders(account, url, payload), payload)
 	if transportErr != nil {
-		return &UpstreamError{
-			Status: 502, Code: "upstream_error", Type: "upstream_error",
-			Message: "codearts transport: " + transportErr.Error(),
-			Cause:   transportErr,
+		return transportFailure(transportErr)
+	}
+	if response.StatusCode == 401 && c.Renewer != nil {
+		target := &c.Account
+		if c.Live != nil {
+			target = c.Live
+		}
+		if renewedErr := c.Renewer.RefreshAccount(target, account.AccessKey); renewedErr != nil {
+			if failure, ok := renewedErr.(*RenewFailure); ok {
+				return failure.UpstreamError()
+			}
+			return &UpstreamError{Status: 502, Code: "upstream_error", Type: "upstream_error", Message: renewedErr.Error()}
+		}
+		account = c.Renewer.Snapshot(target)
+		response, transportErr = transport.Do("POST", url, signedHeaders(account, url, payload), payload)
+		if transportErr != nil {
+			return transportFailure(transportErr)
 		}
 	}
 	if response.StatusCode >= 400 {

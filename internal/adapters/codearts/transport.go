@@ -48,6 +48,20 @@ type Account struct {
 	// HasDpop reports whether the bound DPoP key pair is present. The
 	// key itself lives in the state file, not in this record.
 	HasDpop bool
+	// DPoP is the bound P-256 key pair used to sign renewal proofs. The
+	// refresh token carries its thumbprint; without it renewal is refused.
+	DPoP *DPoPKeyPair
+}
+
+// CredentialState is the subset of Account the renewal flow mutates under
+// its per-account lock.
+func (a *Account) CredentialState() map[string]any {
+	return map[string]any{
+		"access_key": a.AccessKey, "secret_key": a.SecretKey,
+		"security_token": a.SecurityToken, "expires_at": a.ExpiresAt,
+		"refresh_token": a.RefreshToken, "refresh_revoked": a.RefreshRevoked,
+		"refresh_error": a.RefreshError,
+	}
 }
 
 // IdentityHeaders rebuilds the business headers the edge requires.

@@ -9,63 +9,21 @@ import (
 	"strings"
 )
 
-// RenewFailure distinguishes the three renew-outcome classes.
+// RenewFailure distinguishes the three renew-outcome classes. Beyond the
+// adapter-facing Kind/Message it carries the classified gateway envelope
+// (Status/Code/ErrorType) the renew route renders: clock/DPoP rejections
+// are 502 upstream_error, a dead refresh token is 401 invalid_api_key
+// authentication_error.
 type RenewFailure struct {
 	Kind           string // unauthorized | invalid_request | upstream
 	Code           string
 	Message        string
 	UpstreamStatus int
+	Status         int
+	ErrorType      string
 }
 
 func (f *RenewFailure) Error() string { return f.Message }
-
-// RenewError ports _renew_error: STS5.1806 deserves its own message —
-// it means the token was already spent, which happens when the IDE and
-// the gateway renew at the same time. Reporting it as a generic 502
-// sends the operator looking for a network fault that is not there.
-func RenewError(statusCode int, text string) *RenewFailure {
-	code := ""
-	message := text
-	var payload map[string]any
-	if json.Unmarshal([]byte(text), &payload) == nil {
-		code = stringOfC(payload["error_code"])
-		if raw := stringOfC(payload["error_msg"]); raw != "" {
-			message = raw
-		}
-	}
-	lower := strings.ToLower(message)
-	if code == "STS5.1806" || code == "STS5.1804" || code == "invalid_grant" ||
-		strings.Contains(lower, "refresh token") {
-		display := code
-		if display == "" {
-			display = "invalid_grant"
-		}
-		if len(message) > 160 {
-			message = message[:160]
-		}
-		return &RenewFailure{
-			Kind: "unauthorized",
-			Code: code,
-			Message: "CodeArts 登录态已失效，请重新登录 CodeArts Agent。（" +
-				display + "：" + message + "）",
-		}
-	}
-	if strings.HasPrefix(code, "APIG.") {
-		return &RenewFailure{
-			Kind: "unauthorized",
-			Code: code,
-			Message: "CodeArts 签名校验失败（" + code +
-				"）。检查 AK/SK 与系统时间。",
-		}
-	}
-	if len(message) > 200 {
-		message = message[:200]
-	}
-	return &RenewFailure{
-		Kind: "upstream", Code: code, UpstreamStatus: 502,
-		Message: "codearts renew: HTTP " + itoaC(statusCode) + " " + code + " " + message,
-	}
-}
 
 // credentialCodes means the credential is gone; only a human can fix
 // these. APIG.0101 is NOT here: it means the endpoint was unpublished,
@@ -111,6 +69,36 @@ func (f *ChatFailure) upstreamError() *UpstreamError {
 		Status: f.StatusCode, Code: f.Code, Type: f.ErrorType,
 		Message: f.Message, Headers: f.Headers,
 	}
+}
+
+// UpstreamError converts a renew failure into the shared typed error: the
+// gateway envelope (401 invalid_api_key / 502 upstream_error), Decision nil.
+func (f *RenewFailure) UpstreamError() *UpstreamError {
+	status := f.Status
+	if status == 0 {
+		if f.Kind == "unauthorized" {
+			status = 401
+		} else {
+			status = 502
+		}
+	}
+	code := f.Code
+	if code == "" {
+		if f.Kind == "unauthorized" {
+			code = "invalid_api_key"
+		} else {
+			code = "upstream_error"
+		}
+	}
+	errorType := f.ErrorType
+	if errorType == "" {
+		if f.Kind == "unauthorized" {
+			errorType = "authentication_error"
+		} else {
+			errorType = "upstream_error"
+		}
+	}
+	return &UpstreamError{Status: status, Code: code, Type: errorType, Message: f.Message}
 }
 
 // ClassifyError ports classify_error: the upstream reports business
