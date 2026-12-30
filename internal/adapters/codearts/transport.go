@@ -51,6 +51,14 @@ type Account struct {
 	// DPoP is the bound P-256 key pair used to sign renewal proofs. The
 	// refresh token carries its thumbprint; without it renewal is refused.
 	DPoP *DPoPKeyPair
+	// CreditCoolUntil is the adapter-owned credit wall: epoch seconds until
+	// which a credit-exhausted account stays out of rotation. Zero means not
+	// parked. Persisted as credit_cool_until.
+	CreditCoolUntil float64
+	// CreditStreak is the consecutive credit-wall count driving the doubling
+	// cooldown ladder (1..CreditStreakCap). Persisted as
+	// credit_exhausted_streak.
+	CreditStreak int
 }
 
 // CredentialState is the subset of Account the renewal flow mutates under

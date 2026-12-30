@@ -36,6 +36,51 @@ var credentialCodes = map[string]bool{
 	"ENCRYPT_KEY_EXPIRED": true,
 }
 
+// Credit-wall constants ported from legacy providers/codearts_native.py
+// (Upstream v2.8.9 #243/#245).
+const (
+	// CreditCooldownSeconds is the first rung of the credit cooldown ladder.
+	// CodeArts bills by the day; retrying a spent account 60 s later earns
+	// the same 400 again, while discarding it forever loses an account that
+	// refills on its own.
+	CreditCooldownSeconds = 600.0
+	// CreditCooldownCapSeconds is where the doubling ladder stops.
+	CreditCooldownCapSeconds = 3600.0
+	// CreditStreakCap keeps the ladder from growing past the cap by
+	// arithmetic.
+	CreditStreakCap = 6
+)
+
+// CreditProbeCap is how many spent accounts one turn may probe before
+// giving up. A variable so tests can shrink it; production reads the legacy
+// value 4.
+var CreditProbeCap = 4
+
+// CreditExhaustedMarkers are the message fragments that mean the account has
+// no credits left (lower-cased substring match). The vendor reports a spent
+// balance as HTTP 400 or 402 (or as an SSE error frame), never as a 429.
+var CreditExhaustedMarkers = []string{
+	"tm.00001050",
+	"credit_exhausted",
+	"积分已耗尽",
+	"积分不足",
+	"credit exhausted",
+	"credits exhausted",
+	"insufficient credit",
+}
+
+// IsCreditExhausted ports is_credit_exhausted: whether this upstream message
+// says the account has no credits left.
+func IsCreditExhausted(message string) bool {
+	low := strings.ToLower(message)
+	for _, marker := range CreditExhaustedMarkers {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // clientCodes mean the caller's request is wrong: the account must not
 // be marked failed and the turn must not be retried elsewhere.
 var clientCodes = map[string]bool{
@@ -112,6 +157,7 @@ func (f *RenewFailure) UpstreamError() *UpstreamError {
 //	credential codes    -> Unauthorized   401 invalid_api_key
 //	APIG.0101           -> InvalidRequest 400 endpoint_removed
 //	client codes        -> InvalidRequest 400 invalid_request
+//	credit markers      -> RateLimited    429 credit_exhausted + Retry-After: 600
 //	effective 429       -> RateLimited    429 rate_limited
 //	effective >= 500    -> UpstreamError  502 upstream_error
 //	effective >= 400    -> InvalidRequest 400 invalid_request
@@ -166,6 +212,16 @@ func ClassifyError(statusCode int, payload any) *ChatFailure {
 	case clientCodes[code]:
 		failure.Kind, failure.Code, failure.StatusCode, failure.ErrorType = "invalid_request", "invalid_request", 400, "invalid_request_error"
 		failure.Message = "CodeArts 拒绝该请求：" + truncRunes(text, 300)
+	case IsCreditExhausted(code + " " + message):
+		// A spent balance dressed as HTTP 400 / 402, or as an SSE error
+		// frame. Filing it as InvalidRequest told the caller its request was
+		// wrong and left the account in rotation, so every following turn
+		// paid the same round trip. The account is parked for a growing
+		// cooldown instead (legacy errors.RateLimited retry_after=600).
+		failure.Kind, failure.Code, failure.StatusCode, failure.ErrorType = "rate_limited", "credit_exhausted", 429, "rate_limit_error"
+		failure.RetryAfter = CreditCooldownSeconds
+		failure.Headers = map[string]string{"Retry-After": strconv.Itoa(int(CreditCooldownSeconds))}
+		failure.Message = "CodeArts 积分已耗尽：" + truncRunes(text, 200)
 	case effective == 429:
 		failure.Kind, failure.Code, failure.StatusCode, failure.ErrorType = "rate_limited", "rate_limited", 429, "rate_limit_error"
 		failure.Message = "CodeArts 限流：" + truncRunes(text, 200)

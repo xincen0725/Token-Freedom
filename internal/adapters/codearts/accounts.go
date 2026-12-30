@@ -5,8 +5,6 @@
 package codearts
 
 import (
-	"fmt"
-	"strings"
 	"time"
 )
 
@@ -48,6 +46,14 @@ func (a *Account) CanServe() bool { return a.Enabled && a.Renewable() }
 type Pool struct {
 	Accounts []*Account
 	cursor   int
+	// Now, when non-nil, is the wall clock used for the credit-cool test
+	// (nil reads time.Now). Tests inject it to move past a park without
+	// sleeping.
+	Now func() float64
+	// Snapshot, when non-nil, reads a row under its owner's lock so the
+	// pick predicate never races a concurrent renewal or credit park. The
+	// pointer returned by Pick is still the live account.
+	Snapshot func(account *Account) Account
 }
 
 // QuotaBlocked reports whether a spent plan must not be picked: the
@@ -55,29 +61,66 @@ type Pool struct {
 // recorded, while a sibling account sits idle (measured 2026-12-11).
 type QuotaBlocked func(accountID string) bool
 
-// Pick returns the next ready account, or an error naming what is
-// missing. A spent plan is skipped, never picked.
-func (p *Pool) Pick(blocked QuotaBlocked) (*Account, error) {
+func (p *Pool) now() float64 {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return float64(time.Now().UnixNano()) / 1e9
+}
+
+// NoCapacityMessage is the legacy NoCapacity text raised when nothing can
+// serve: an empty or all-disabled pool, or every account parked on credits
+// before this turn probed anyone.
+const NoCapacityMessage = "没有可用的 CodeArts 账号：需要在控制台导入一个已登录的 " +
+	"CodeArts Agent 账号（含 refresh_token 与 DPoP 私钥）"
+
+// Pick returns the next ready account, or the legacy no-capacity message.
+// A spent plan is skipped, never picked. An account parked on the credit
+// wall (credit_cool_until in the future) is skipped too; an expired park
+// falls out by itself. exclude names accounts already probed this turn.
+func (p *Pool) Pick(blocked QuotaBlocked, exclude ...string) (*Account, error) {
+	return p.pickAt(p.now(), blocked, exclude)
+}
+
+func (p *Pool) pickAt(now float64, blocked QuotaBlocked, exclude []string) (*Account, error) {
+	tried := map[string]bool{}
+	for _, id := range exclude {
+		tried[id] = true
+	}
 	ready := []*Account{}
 	for _, account := range p.Accounts {
-		if !account.CanServe() {
+		view := account
+		if p.Snapshot != nil {
+			copied := p.Snapshot(account)
+			view = &copied
+		}
+		if !view.CanServe() {
 			continue
 		}
-		if blocked != nil && blocked(account.AccountID) {
+		if view.CreditCoolUntil != 0 && view.CreditCoolUntil > now {
+			continue
+		}
+		if tried[view.AccountID] {
+			continue
+		}
+		if blocked != nil && blocked(view.AccountID) {
 			continue
 		}
 		ready = append(ready, account)
 	}
 	if len(ready) == 0 {
-		return nil, fmt.Errorf(
-			"没有可用的 CodeArts 账号：需要在控制台导入一个已登录的 " +
-				"CodeArts Agent 账号（含 refresh_token 与 DPoP 私钥）",
-		)
+		return nil, &noCapacitySignal{}
 	}
 	account := ready[p.cursor%len(ready)]
 	p.cursor++
 	return account, nil
 }
+
+// noCapacitySignal is Pool's internal "nothing ready" answer; PoolDispatcher
+// turns it into the typed no_capacity error.
+type noCapacitySignal struct{}
+
+func (*noCapacitySignal) Error() string { return NoCapacityMessage }
 
 // FindAccount mirrors the console lookup by exact id.
 func (p *Pool) FindAccount(accountID string) *Account {
@@ -181,5 +224,3 @@ func NewLock() *Lock { return &Lock{inner: make(chan struct{}, 1)} }
 // Lock acquires; Unlock releases.
 func (l *Lock) Lock()   { l.inner <- struct{}{} }
 func (l *Lock) Unlock() { <-l.inner }
-
-var _ = strings.TrimSpace

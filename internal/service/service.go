@@ -407,8 +407,17 @@ func (r *Registry) forwardCodearts(
 	out func(string) error,
 ) (int, error) {
 	sink := newStreamSink(model, out)
+	if dispatcher := r.codeartsDispatcher(provider); dispatcher != nil {
+		// File-backed pool: every turn takes the next usable seat; a
+		// credit-exhausted answer parks that account on its doubling ladder
+		// and the same turn rotates to a sibling, up to the probe cap.
+		err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+			return dispatcher.Stream(parsed, attemptEmit)
+		})
+		return sink.finish(err)
+	}
+	// No state file: the bundle/env credential is a single-shot sender.
 	client := codeartsClientFromConfig(provider)
-	r.attachCodeartsRenewal(client, provider)
 	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr

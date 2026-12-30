@@ -32,10 +32,14 @@ type vibeLive struct {
 	storeDir string // "" = no on-disk owner: rotation stays in memory
 }
 
+// codeartsLive is the gateway-live codearts pool: the account rows loaded
+// once per provider id from the owned state file and the dispatcher that
+// rotates over them. A credit wall parks a row on its doubling ladder (in
+// memory and on disk) and the same turn rotates to a sibling; a served turn
+// clears the ladder.
 type codeartsLive struct {
-	account   codearts.Account
-	renewer   *codearts.Renewer
-	stateFile string // "" = no on-disk owner
+	dispatcher *codearts.PoolDispatcher
+	quota      *guards.QuotaState
 }
 
 // grokLive is the gateway-live grok pool: the state pool loaded once per
@@ -163,19 +167,25 @@ func (r *Registry) vibeLive(provider *providers.ProviderConfig) *vibeLive {
 	return live
 }
 
-// attachCodeartsRenewal wires the shared live account and STS renewer onto
-// a per-turn client. A file-backed account persists each successful
-// rotation (new AK/SK/ST, expiry, rotated refresh token, cleared verdict)
-// into the state file, leaving sibling rows intact.
-func (r *Registry) attachCodeartsRenewal(client *codearts.Client, provider *providers.ProviderConfig) {
+// codeartsDispatcher returns the gateway-live pool dispatcher for a codearts
+// provider, or nil when no owned state file exists at all (the
+// TF_CODEARTS_BUNDLE smoke credential is then a single-shot sender with no
+// renewal and no rotation). A state file that exists but holds no usable row
+// still yields a dispatcher: every turn answers the pool refusal
+// (503 no_capacity) instead of silently falling back to the bundle.
+func (r *Registry) codeartsDispatcher(provider *providers.ProviderConfig) *codearts.PoolDispatcher {
 	live := r.codeartsLive(provider)
 	if live == nil {
-		return
+		return nil
 	}
-	client.Live = &live.account
-	client.Renewer = live.renewer
+	return live.dispatcher
 }
 
+// codeartsLive builds (once per provider id) the codearts pool: every row of
+// the state file is adopted as a live account, sharing one Renewer whose
+// per-account lock serialises token rotation, credit parking and reads. Both
+// renewal and credit parking persist through PersistAccount (atomic upsert of
+// one row, siblings and their credit stamps intact).
 func (r *Registry) codeartsLive(provider *providers.ProviderConfig) *codeartsLive {
 	pools := r.renewalPools()
 	pools.mu.Lock()
@@ -183,32 +193,52 @@ func (r *Registry) codeartsLive(provider *providers.ProviderConfig) *codeartsLiv
 	if live, ok := pools.codeart[provider.ID]; ok {
 		return live
 	}
-	live := &codeartsLive{}
 	source := codeartsAccountSource(provider)
-	if source != "" {
-		path := codearts.StatePath(source)
-		if _, err := os.Stat(path); err == nil {
-			for _, loaded := range codearts.LoadState(source) {
-				if loaded.Enabled {
-					live.account = *loaded
-					live.stateFile = path
-					break
-				}
-			}
-		}
-	}
-	if live.stateFile == "" {
-		// Bundle-only credential: no owned state file, single-shot sender.
+	if source == "" {
 		return nil
 	}
-	live.renewer = &codearts.Renewer{Transport: CodeartsRenewTransport[provider.ID]}
-	path := live.stateFile
-	live.renewer.Persist = func(account *codearts.Account) {
+	path := codearts.StatePath(source)
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	platform := provider.Platform
+	if platform == "" {
+		platform = "codearts"
+	}
+	ttl := map[string]float64{}
+	if provider.QuotaTTLSeconds > 0 {
+		ttl[platform] = provider.QuotaTTLSeconds
+	}
+	quota := guards.NewQuotaState(guardsPath(r.StateDir), ttl)
+	renewer := &codearts.Renewer{Transport: CodeartsRenewTransport[provider.ID]}
+	renewer.Persist = func(account *codearts.Account) {
 		_ = codearts.PersistAccount(path, account)
 	}
+	pool := &codearts.Pool{Accounts: codearts.LoadState(path)}
+	dispatcher := codearts.NewPoolDispatcher(pool, renewer)
+	dispatcher.BaseURL = provider.BaseURL
+	dispatcher.TimeoutSeconds = provider.TimeoutSeconds
+	dispatcher.Platform = platform
+	dispatcher.Realm = provider.Realm
+	dispatcher.Quota = quota
+	dispatcher.Persist = func(account *codearts.Account) {
+		_ = codearts.PersistAccount(path, account)
+	}
+	live := &codeartsLive{dispatcher: dispatcher, quota: quota}
 	pools.codeart[provider.ID] = live
 	return live
 }
+
+// Pool refusals stay the adapter's own typed errors: legacy
+// CodeartsNativeClient.stream raises errors.RateLimited(code=
+// "credit_exhausted") / errors.NoCapacity (NoCapacity is not an ApiError
+// subclass), resilient_stream neither retries nor cools them (their codes
+// have no classified decision), the route's _errors_as_events turns the
+// raise into an ERROR event and _raise_if_failed_before_stream presents it
+// through api_error_for_event. Both codes are unknown to that table, so the
+// client sees 502 upstream_error with code/message preserved and no
+// Retry-After; the 429/503 + Retry-After only exists on the error object
+// inside the adapter. Deliberately not wrapped in RefusalError.
 
 // grokDispatcher returns the gateway-live dispatcher for a grok provider, or
 // nil when no state file exists at all (the TF_GROK_BUNDLE smoke credential
@@ -224,11 +254,12 @@ func (r *Registry) grokDispatcher(provider *providers.ProviderConfig) *grok.Pool
 	return live.dispatcher
 }
 
-// grokGuardsPath resolves the shared guard store: the registry's own state
-// dir (TF_STATE_DIR in main), else APIHUB_STATE_DIR/guards.json, else
+// guardsPath resolves the shared guard store: the registry's own state dir
+// (TF_STATE_DIR in main), else APIHUB_STATE_DIR/guards.json, else
 // APIHUB_DATA_DIR/state/guards.json. Empty means no owned directory: the
 // store then lives in memory only and never writes into the checkout.
-func grokGuardsPath(stateDir string) string {
+// Shared by the grok (quota parking) and codearts (spent-plan filter) pools.
+func guardsPath(stateDir string) string {
 	if stateDir != "" {
 		return filepath.Join(stateDir, "guards.json")
 	}
@@ -261,7 +292,7 @@ func (r *Registry) grokLive(provider *providers.ProviderConfig) *grokLive {
 	if provider.QuotaTTLSeconds > 0 {
 		ttl[platform] = provider.QuotaTTLSeconds
 	}
-	quota := guards.NewQuotaState(grokGuardsPath(r.StateDir), ttl)
+	quota := guards.NewQuotaState(guardsPath(r.StateDir), ttl)
 	dispatcher := grok.NewPoolDispatcher(pool)
 	dispatcher.Policy = grok.PoolPolicy{Platform: provider.Platform, Realm: provider.Realm, MaxRPM: provider.MaxRPM}
 	dispatcher.Quota = quota

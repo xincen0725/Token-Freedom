@@ -244,6 +244,16 @@ func (r *Renewer) NoteServerDate(dateHeader string) *float64 {
 	return &offset
 }
 
+// WithAccount runs mutate while holding the account's refresh lock — the
+// same lock renewals take — so a credit-wall stamp (or its clearing) never
+// interleaves with a credential rotation or a Snapshot read.
+func (r *Renewer) WithAccount(account *Account, mutate func()) {
+	lock := r.lockFor(account)
+	lock.Lock()
+	defer lock.Unlock()
+	mutate()
+}
+
 // Snapshot returns a consistent copy of the shared account: renewals mutate
 // it in place under the same lock.
 func (r *Renewer) Snapshot(account *Account) Account {

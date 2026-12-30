@@ -40,6 +40,12 @@ type Client struct {
 	// Live, when non-nil with a Renewer wired, is the shared account the
 	// gateway mutates across turns; Account is then only a fallback copy.
 	Live *Account
+	// OnServed, when non-nil, is called after a 2xx turn that actually
+	// produced a normal terminator (DONE with a finish_reason other than
+	// "error" or empty) — legacy _stream_one's `served` flag, which clears
+	// the credit-exhaustion ladder. The pool dispatcher binds it to
+	// ClearCreditStreak; the callback receives the live target account.
+	OnServed func(account *Account)
 }
 
 func (c *Client) chatURL() string {
@@ -151,7 +157,11 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 	events := driver.Feed(string(response.Body))
 	events = append(events, driver.Close()...)
 	checked, checkErr := CheckedEvents(events, request.Model)
+	served := false
 	for _, event := range checked {
+		if event.Type == contracts.EventTypeDone && event.FinishReason != "error" && event.FinishReason != "" {
+			served = true
+		}
 		if err := emit(event); err != nil {
 			return &UpstreamError{Status: 502, Code: "upstream_error", Type: "upstream_error", Message: err.Error(), Cause: err}
 		}
@@ -160,6 +170,13 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 		return &UpstreamError{
 			Status: 502, Code: checkErr.Code, Type: "upstream_error", Message: checkErr.Message,
 		}
+	}
+	if served && c.OnServed != nil {
+		target := &c.Account
+		if c.Live != nil {
+			target = c.Live
+		}
+		c.OnServed(target)
 	}
 	return nil
 }

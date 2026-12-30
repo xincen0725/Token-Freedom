@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 // StatePath resolves the codearts account store the way legacy
@@ -176,7 +178,62 @@ func AccountFromRow(row any) *Account {
 	if account.RefreshError == "None" {
 		account.RefreshError = ""
 	}
+	account.CreditCoolUntil = creditFloatFromAny(dict["credit_cool_until"])
+	account.CreditStreak = creditIntFromAny(dict["credit_exhausted_streak"])
 	return account
+}
+
+// creditFloatFromAny reads credit_cool_until the way legacy float(row.get(..)
+// or 0.0) does: a missing, null or unparseable value is zero.
+func creditFloatFromAny(value any) float64 {
+	switch typed := value.(type) {
+	case float64:
+		return typed
+	case int:
+		return float64(typed)
+	case int64:
+		return float64(typed)
+	case json.Number:
+		if parsed, err := typed.Float64(); err == nil {
+			return parsed
+		}
+	case string:
+		if parsed, err := strconv.ParseFloat(strings.TrimSpace(typed), 64); err == nil {
+			return parsed
+		}
+	case bool:
+		if typed {
+			return 1
+		}
+	}
+	return 0
+}
+
+// creditIntFromAny reads credit_exhausted_streak the way legacy
+// int(row.get(..) or 0) does (truncating a float toward zero).
+func creditIntFromAny(value any) int {
+	switch typed := value.(type) {
+	case float64:
+		return int(typed)
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	case json.Number:
+		if parsed, err := typed.Float64(); err == nil {
+			return int(parsed)
+		}
+	case string:
+		text := strings.TrimSpace(typed)
+		if parsed, err := strconv.ParseFloat(text, 64); err == nil {
+			return int(parsed)
+		}
+	case bool:
+		if typed {
+			return 1
+		}
+	}
+	return 0
 }
 
 // RowFromAccount ports _account_to_row: the persisted row including the DPoP
@@ -198,8 +255,8 @@ func RowFromAccount(account *Account) map[string]any {
 		"egress_id":               account.EgressID,
 		"refresh_revoked":         account.RefreshRevoked,
 		"refresh_error":           account.RefreshError,
-		"credit_cool_until":       float64(0),
-		"credit_exhausted_streak": 0,
+		"credit_cool_until":       account.CreditCoolUntil,
+		"credit_exhausted_streak": account.CreditStreak,
 	}
 	if account.DPoP != nil {
 		row["login_context"] = map[string]any{
@@ -240,9 +297,20 @@ func LoadState(accountFile string) []*Account {
 	return out
 }
 
+// stateWriteMu serialises whole-file rewrites inside this process: two
+// concurrent park/renew persist calls would otherwise race on the shared
+// ".tmp" sibling and one row's update could be lost.
+var stateWriteMu sync.Mutex
+
 // SaveState writes the whole account list atomically as
 // {"platform":"codearts","accounts":[...]} with a trailing newline.
 func SaveState(accountFile string, accounts []*Account) error {
+	stateWriteMu.Lock()
+	defer stateWriteMu.Unlock()
+	return saveStateLocked(accountFile, accounts)
+}
+
+func saveStateLocked(accountFile string, accounts []*Account) error {
 	path := StatePath(accountFile)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -266,6 +334,8 @@ func SaveState(accountFile string, accounts []*Account) error {
 // PersistAccount upserts one account into the state file, leaving sibling
 // rows intact: a renewal of one login must never drop the other logins.
 func PersistAccount(accountFile string, account *Account) error {
+	stateWriteMu.Lock()
+	defer stateWriteMu.Unlock()
 	existing := LoadState(accountFile)
 	replaced := false
 	for index, current := range existing {
@@ -278,5 +348,5 @@ func PersistAccount(accountFile string, account *Account) error {
 	if !replaced {
 		existing = append(existing, account)
 	}
-	return SaveState(accountFile, existing)
+	return saveStateLocked(accountFile, existing)
 }
