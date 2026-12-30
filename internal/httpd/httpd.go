@@ -372,9 +372,18 @@ func (s *Server) handleRuntimeUpdate(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	merged := map[string]any{}
 	for _, key := range []string{
+		"require_stream", "search_prefetch_enabled",
 		"context_compress_enabled", "context_compress_mode",
-		"context_compress_trigger_percent", "tools_name_case",
-		"system_prompt", "prompt_mode", "require_stream",
+		"context_compress_trigger_percent",
+		"tool_output_compress_enabled", "tool_output_archive_enabled",
+		"image_retain_rounds", "tools_name_case",
+		"daily_activity_model", "workbuddy_test_model",
+		"daily_activity_enabled", "daily_activity_hour",
+		"system_prompt", "prompt_mode",
+		"agent_rules_enabled", "agent_rules_platforms",
+		"memory_prompt_enabled", "memory_prompt_platforms",
+		"memory_project_root", "memory_system_file",
+		"commit_guard_continuations", "loop_guard_repeat", "loop_guard_window",
 	} {
 		if value, found := payload[key]; found {
 			merged[key] = value

@@ -27,6 +27,19 @@ const (
 	DefaultCompressHeadroomPercent = 95
 	// Used only when the catalog has no window for the model.
 	DefaultCompressFallbackWindow = 200_000
+	// Tool-result compaction and archive defaults (legacy
+	// DEFAULT_TOOL_OUTPUT_COMPRESS_ENABLED / DEFAULT_TOOL_OUTPUT_ARCHIVE_ENABLED).
+	DefaultToolOutputCompressEnabled = true
+	DefaultToolOutputArchiveEnabled  = true
+	// Image history retention (legacy DEFAULT_IMAGE_RETAIN_ROUNDS): user
+	// turns whose images are kept; 0 disables the trimming entirely.
+	DefaultImageRetainRounds = 2
+	// Guard defaults (legacy DEFAULT_COMMIT_GUARD_CONTINUATIONS / LOOP_GUARD_*).
+	DefaultCommitGuardContinuations = 1
+	DefaultLoopGuardRepeat          = 3
+	DefaultLoopGuardWindow          = 20
+	// DefaultDailyActivityHour is the local hour after which the daily run may start.
+	DefaultDailyActivityHour = 9
 )
 
 // Settings is the concurrency-safe operator switch document.
@@ -50,17 +63,60 @@ type Settings struct {
 	// RequireStream refuses non-streaming turns with 400 stream_required
 	// (legacy runtime setting require_stream, default off).
 	RequireStream bool
+	// SearchPrefetchEnabled searches the web before asking the model
+	// (legacy search_prefetch_enabled, default off).
+	SearchPrefetchEnabled bool
+	// ToolOutputCompressEnabled / ToolOutputArchiveEnabled: per-tool-result
+	// compaction and archiving (legacy defaults true / true).
+	ToolOutputCompressEnabled bool
+	ToolOutputArchiveEnabled  bool
+	// ImageRetainRounds keeps images for this many recent user turns (0 = off).
+	ImageRetainRounds int
+	// DailyActivityModel / WorkbuddyTestModel name the models for the
+	// international daily-activity run and the workbuddy console probe.
+	DailyActivityModel string
+	WorkbuddyTestModel string
+	// DailyActivityEnabled / DailyActivityHour gate the daily run.
+	DailyActivityEnabled bool
+	DailyActivityHour    int
+	// AgentRulesEnabled / AgentRulesPlatforms merge the distilled agent rules
+	// into the system prompt of the selected platforms (empty = all).
+	AgentRulesEnabled   bool
+	AgentRulesPlatforms []string
+	// MemoryPromptEnabled / MemoryPromptPlatforms / MemoryProjectRoot /
+	// MemorySystemFile: the memory-maintenance block appended to the prompt.
+	MemoryPromptEnabled   bool
+	MemoryPromptPlatforms []string
+	MemoryProjectRoot     string
+	MemorySystemFile      string
+	// DisabledPlatforms is the operator deny-list (platform names, not ids).
+	DisabledPlatforms []string
+	// CommitGuardContinuations / LoopGuardRepeat / LoopGuardWindow are the
+	// guard knobs (0 = off).
+	CommitGuardContinuations int
+	LoopGuardRepeat          int
+	LoopGuardWindow          int
 }
 
 // New loads the persisted document, falling back to defaults when the file
 // is missing or unreadable — the same shape the legacy loader promises.
 func New(path string) *Settings {
 	s := &Settings{
-		path:                   path,
-		CompressMode:           DefaultCompressMode,
-		CompressTriggerPercent: DefaultCompressTriggerPercent,
-		ToolsNameCase:          "client",
-		PromptMode:             "passthrough",
+		path:                      path,
+		CompressMode:              DefaultCompressMode,
+		CompressTriggerPercent:    DefaultCompressTriggerPercent,
+		ToolsNameCase:             "client",
+		PromptMode:                "passthrough",
+		ToolOutputCompressEnabled: DefaultToolOutputCompressEnabled,
+		ToolOutputArchiveEnabled:  DefaultToolOutputArchiveEnabled,
+		ImageRetainRounds:         DefaultImageRetainRounds,
+		DailyActivityHour:         DefaultDailyActivityHour,
+		CommitGuardContinuations:  DefaultCommitGuardContinuations,
+		LoopGuardRepeat:           DefaultLoopGuardRepeat,
+		LoopGuardWindow:           DefaultLoopGuardWindow,
+		AgentRulesPlatforms:       []string{},
+		MemoryPromptPlatforms:     []string{},
+		DisabledPlatforms:         []string{},
 	}
 	s.load()
 	return s
@@ -75,10 +131,10 @@ func (s *Settings) load() {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return
 	}
-	s.CompressEnabled = boolOf(doc["context_compress_enabled"])
+	s.CompressEnabled = truthyOf(doc["context_compress_enabled"])
 	s.CompressMode = asCompressMode(stringOf(doc["context_compress_mode"]))
 	s.CompressTriggerPercent = asPercent(intOf(doc["context_compress_trigger_percent"]))
-	if c := stringOf(doc["tools_name_case"]); c == "client" || c == "lower" {
+	if c := lowerString(stringOf(doc["tools_name_case"])); c == "client" || c == "lower" {
 		s.ToolsNameCase = c
 	}
 	s.SystemPrompt = stringOf(doc["system_prompt"])
@@ -93,7 +149,206 @@ func (s *Settings) load() {
 	} else {
 		s.PromptMode = "passthrough"
 	}
-	s.RequireStream = boolOf(doc["require_stream"])
+	s.RequireStream = truthyOf(doc["require_stream"])
+	s.SearchPrefetchEnabled = truthyOf(doc["search_prefetch_enabled"])
+	if raw, found := doc["tool_output_compress_enabled"]; found {
+		s.ToolOutputCompressEnabled = truthyOf(raw)
+	}
+	if raw, found := doc["tool_output_archive_enabled"]; found {
+		s.ToolOutputArchiveEnabled = truthyOf(raw)
+	}
+	if raw, found := doc["image_retain_rounds"]; found {
+		if parsed, ok := intOfOK(raw); ok {
+			s.ImageRetainRounds = asRetainRounds(parsed, s.ImageRetainRounds)
+		}
+	}
+	if raw, found := doc["daily_activity_model"]; found {
+		s.DailyActivityModel = stringOf(raw)
+	}
+	if raw, found := doc["workbuddy_test_model"]; found {
+		s.WorkbuddyTestModel = stringOf(raw)
+	}
+	s.DailyActivityEnabled = truthyOf(doc["daily_activity_enabled"])
+	if raw, found := doc["daily_activity_hour"]; found {
+		if parsed, ok := intOfOK(raw); ok && parsed > 0 {
+			if parsed > 23 {
+				parsed = 23
+			}
+			s.DailyActivityHour = parsed
+		}
+	}
+	s.AgentRulesEnabled = truthyOf(doc["agent_rules_enabled"])
+	if raw, found := doc["agent_rules_platforms"]; found {
+		s.AgentRulesPlatforms = asPlatforms(raw)
+	}
+	s.MemoryPromptEnabled = truthyOf(doc["memory_prompt_enabled"])
+	if raw, found := doc["memory_prompt_platforms"]; found {
+		s.MemoryPromptPlatforms = asPlatforms(raw)
+	}
+	if raw, found := doc["memory_project_root"]; found {
+		s.MemoryProjectRoot = stringOf(raw)
+	}
+	if raw, found := doc["memory_system_file"]; found {
+		s.MemorySystemFile = stringOf(raw)
+	}
+	if raw, found := doc["disabled_platforms"]; found {
+		s.DisabledPlatforms = asPlatforms(raw)
+	}
+	if raw, found := doc["commit_guard_continuations"]; found {
+		if parsed, ok := intOfOK(raw); ok {
+			s.CommitGuardContinuations = asContinuations(parsed)
+		}
+	}
+	if raw, found := doc["loop_guard_repeat"]; found {
+		if parsed, ok := intOfOK(raw); ok {
+			s.LoopGuardRepeat = asGuardNumber(parsed, s.LoopGuardRepeat, 2, 10)
+		}
+	}
+	if raw, found := doc["loop_guard_window"]; found {
+		if parsed, ok := intOfOK(raw); ok {
+			s.LoopGuardWindow = asGuardNumber(parsed, s.LoopGuardWindow, 5, 200)
+		}
+	}
+}
+
+// intOfOK is Python's int(value) with a success flag: JSON numbers (float64
+// after encoding/json), integral strings, and bools (int(True) == 1).
+func intOfOK(value any) (int, bool) {
+	switch typed := value.(type) {
+	case float64:
+		return int(typed), true
+	case int:
+		return typed, true
+	case int64:
+		return int(typed), true
+	case bool:
+		if typed {
+			return 1, true
+		}
+		return 0, true
+	case string:
+		parsed, err := strconv.Atoi(trimSpace(typed))
+		if err != nil {
+			return 0, false
+		}
+		return parsed, true
+	}
+	return 0, false
+}
+
+// asGuardNumber mirrors legacy _as_guard_number: 0 means "off" and is kept;
+// any other value is clamped into [low, high]; unparsable keeps the fallback.
+func asGuardNumber(value, fallback, low, high int) int {
+	if value == 0 {
+		return 0
+	}
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+	return value
+}
+
+// asContinuations mirrors legacy _as_continuations: max(0, min(3, value)).
+func asContinuations(value int) int {
+	if value < 0 {
+		return 0
+	}
+	if value > 3 {
+		return 3
+	}
+	return value
+}
+
+// asRetainRounds mirrors legacy _as_retain_rounds: 0..99, 0 means off.
+func asRetainRounds(value, fallback int) int {
+	if value < 0 || value > 99 {
+		return fallback
+	}
+	return value
+}
+
+// asPlatforms mirrors legacy _as_platforms: a comma string or a list becomes
+// an ordered, de-duplicated slice of trimmed non-empty names.
+func asPlatforms(value any) []string {
+	out := []string{}
+	add := func(item string) {
+		name := trimSpace(item)
+		if name == "" {
+			return
+		}
+		for _, existing := range out {
+			if existing == name {
+				return
+			}
+		}
+		out = append(out, name)
+	}
+	switch typed := value.(type) {
+	case string:
+		for _, item := range splitComma(typed) {
+			add(item)
+		}
+	case []any:
+		for _, item := range typed {
+			add(anyString(item))
+		}
+	case []string:
+		for _, item := range typed {
+			add(item)
+		}
+	}
+	return out
+}
+
+func trimSpace(text string) string {
+	start, end := 0, len(text)
+	for start < end && (text[start] == ' ' || text[start] == '\t' || text[start] == '\n' || text[start] == '\r') {
+		start++
+	}
+	for end > start && (text[end-1] == ' ' || text[end-1] == '\t' || text[end-1] == '\n' || text[end-1] == '\r') {
+		end--
+	}
+	return text[start:end]
+}
+
+func splitComma(text string) []string {
+	out := []string{}
+	current := make([]byte, 0, len(text))
+	for i := 0; i < len(text); i++ {
+		if text[i] == ',' {
+			out = append(out, string(current))
+			current = current[:0]
+			continue
+		}
+		current = append(current, text[i])
+	}
+	out = append(out, string(current))
+	return out
+}
+
+func anyString(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return typed
+	case nil:
+		return ""
+	case bool:
+		if typed {
+			return "true"
+		}
+		return "false"
+	case int:
+		return strconv.Itoa(typed)
+	case float64:
+		if typed == float64(int64(typed)) {
+			return strconv.FormatInt(int64(typed), 10)
+		}
+		return strconv.FormatFloat(typed, 'f', -1, 64)
+	}
+	return ""
 }
 
 // Save writes the whole document through one file: the console rewrites it
@@ -101,13 +356,31 @@ func (s *Settings) load() {
 func (s *Settings) Save() error {
 	s.mu.RLock()
 	payload := map[string]any{
+		"require_stream":                   s.RequireStream,
+		"search_prefetch_enabled":          s.SearchPrefetchEnabled,
 		"context_compress_enabled":         s.CompressEnabled,
 		"context_compress_mode":            s.CompressMode,
 		"context_compress_trigger_percent": s.CompressTriggerPercent,
+		"tool_output_compress_enabled":     s.ToolOutputCompressEnabled,
+		"tool_output_archive_enabled":      s.ToolOutputArchiveEnabled,
+		"image_retain_rounds":              s.ImageRetainRounds,
 		"tools_name_case":                  s.ToolsNameCase,
+		"daily_activity_model":             s.DailyActivityModel,
+		"workbuddy_test_model":             s.WorkbuddyTestModel,
+		"daily_activity_enabled":           s.DailyActivityEnabled,
+		"daily_activity_hour":              s.DailyActivityHour,
 		"system_prompt":                    s.SystemPrompt,
 		"prompt_mode":                      s.PromptMode,
-		"require_stream":                   s.RequireStream,
+		"agent_rules_enabled":              s.AgentRulesEnabled,
+		"agent_rules_platforms":            listOrEmpty(s.AgentRulesPlatforms),
+		"memory_prompt_enabled":            s.MemoryPromptEnabled,
+		"memory_prompt_platforms":          listOrEmpty(s.MemoryPromptPlatforms),
+		"memory_project_root":              s.MemoryProjectRoot,
+		"memory_system_file":               s.MemorySystemFile,
+		"disabled_platforms":               listOrEmpty(s.DisabledPlatforms),
+		"commit_guard_continuations":       s.CommitGuardContinuations,
+		"loop_guard_repeat":                s.LoopGuardRepeat,
+		"loop_guard_window":                s.LoopGuardWindow,
 	}
 	s.mu.RUnlock()
 	raw, err := json.MarshalIndent(payload, "", " ")
@@ -125,32 +398,183 @@ func (s *Settings) View() map[string]any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return map[string]any{
+		"require_stream":                   s.RequireStream,
+		"search_prefetch_enabled":          s.SearchPrefetchEnabled,
 		"context_compress_enabled":         s.CompressEnabled,
 		"context_compress_mode":            s.CompressMode,
 		"context_compress_trigger_percent": s.CompressTriggerPercent,
+		"tool_output_compress_enabled":     s.ToolOutputCompressEnabled,
+		"tool_output_archive_enabled":      s.ToolOutputArchiveEnabled,
+		"image_retain_rounds":              s.ImageRetainRounds,
 		"tools_name_case":                  s.ToolsNameCase,
+		"daily_activity_model":             s.DailyActivityModel,
+		"workbuddy_test_model":             s.WorkbuddyTestModel,
+		"daily_activity_enabled":           s.DailyActivityEnabled,
+		"daily_activity_hour":              s.DailyActivityHour,
 		"system_prompt":                    s.SystemPrompt,
 		"prompt_mode":                      s.PromptMode,
-		"require_stream":                   s.RequireStream,
+		"agent_rules_enabled":              s.AgentRulesEnabled,
+		"agent_rules_platforms":            listOrEmpty(s.AgentRulesPlatforms),
+		"memory_prompt_enabled":            s.MemoryPromptEnabled,
+		"memory_prompt_platforms":          listOrEmpty(s.MemoryPromptPlatforms),
+		"memory_project_root":              s.MemoryProjectRoot,
+		"memory_system_file":               s.MemorySystemFile,
+		"disabled_platforms":               listOrEmpty(s.DisabledPlatforms),
+		"commit_guard_continuations":       s.CommitGuardContinuations,
+		"loop_guard_repeat":                s.LoopGuardRepeat,
+		"loop_guard_window":                s.LoopGuardWindow,
 	}
+}
+
+func listOrEmpty(items []string) []string {
+	if items == nil {
+		return []string{}
+	}
+	return append([]string{}, items...)
 }
 
 // Update applies only the provided knobs, exactly like the legacy update():
 // absent values are skipped, never reset to zero.
 func (s *Settings) Update(enabled *bool, mode *string, percent *int, caseName *string) map[string]any {
-	s.mu.Lock()
+	patch := map[string]any{}
 	if enabled != nil {
-		s.CompressEnabled = *enabled
+		patch["context_compress_enabled"] = *enabled
 	}
 	if mode != nil {
-		s.CompressMode = asCompressMode(*mode)
+		patch["context_compress_mode"] = *mode
 	}
 	if percent != nil {
+		s.mu.Lock()
 		s.CompressTriggerPercent = clampPercent(*percent, s.CompressTriggerPercent)
+		s.mu.Unlock()
 	}
 	if caseName != nil {
-		if *caseName == "client" || *caseName == "lower" {
-			s.ToolsNameCase = *caseName
+		patch["tools_name_case"] = *caseName
+	}
+	return s.applyPatch(patch)
+}
+
+// UpdatePrompt is Update plus the two operator-prompt knobs. A prompt mode
+// outside the three known values is refused quietly, not stored (legacy
+// update() does the same).
+func (s *Settings) UpdatePrompt(enabled *bool, mode *string, percent *int, caseName *string, prompt *string, promptMode *string) map[string]any {
+	patch := map[string]any{}
+	if enabled != nil {
+		patch["context_compress_enabled"] = *enabled
+	}
+	if mode != nil {
+		patch["context_compress_mode"] = *mode
+	}
+	if percent != nil {
+		patch["context_compress_trigger_percent"] = *percent
+	}
+	if caseName != nil {
+		patch["tools_name_case"] = *caseName
+	}
+	if prompt != nil {
+		patch["system_prompt"] = *prompt
+	}
+	if promptMode != nil {
+		patch["prompt_mode"] = *promptMode
+	}
+	return s.applyPatch(patch)
+}
+
+// applyPatch applies the legacy RuntimeSettings.update() semantics to every
+// key present in patch, saves, and returns the new document.
+func (s *Settings) applyPatch(patch map[string]any) map[string]any {
+	s.mu.Lock()
+	if raw, found := patch["context_compress_enabled"]; found {
+		s.CompressEnabled = boolOf(raw)
+	}
+	if raw, found := patch["context_compress_mode"]; found {
+		s.CompressMode = asCompressMode(stringOf(raw))
+	}
+	if raw, found := patch["context_compress_trigger_percent"]; found {
+		if parsed, ok := intOfOK(raw); ok {
+			s.CompressTriggerPercent = asPercent(parsed)
+		}
+	}
+	if raw, found := patch["tools_name_case"]; found {
+		lowered := lowerString(stringOf(raw))
+		if lowered == "client" || lowered == "lower" {
+			s.ToolsNameCase = lowered
+		}
+	}
+	if raw, found := patch["system_prompt"]; found {
+		s.SystemPrompt = stringOf(raw)
+	}
+	if raw, found := patch["prompt_mode"]; found {
+		lowered := lowerString(stringOf(raw))
+		if lowered == "passthrough" || lowered == "append" || lowered == "replace" {
+			s.PromptMode = lowered
+		}
+	}
+	if raw, found := patch["require_stream"]; found {
+		s.RequireStream = boolOf(raw)
+	}
+	if raw, found := patch["search_prefetch_enabled"]; found {
+		s.SearchPrefetchEnabled = boolOf(raw)
+	}
+	if raw, found := patch["tool_output_compress_enabled"]; found {
+		s.ToolOutputCompressEnabled = truthyOf(raw)
+	}
+	if raw, found := patch["tool_output_archive_enabled"]; found {
+		s.ToolOutputArchiveEnabled = truthyOf(raw)
+	}
+	if raw, found := patch["image_retain_rounds"]; found {
+		if parsed, ok := intOfOK(raw); ok {
+			s.ImageRetainRounds = asRetainRounds(parsed, s.ImageRetainRounds)
+		}
+	}
+	if raw, found := patch["daily_activity_model"]; found {
+		s.DailyActivityModel = stringOf(raw)
+	}
+	if raw, found := patch["workbuddy_test_model"]; found {
+		s.WorkbuddyTestModel = stringOf(raw)
+	}
+	if raw, found := patch["daily_activity_enabled"]; found {
+		s.DailyActivityEnabled = boolOf(raw)
+	}
+	if raw, found := patch["daily_activity_hour"]; found {
+		if parsed, ok := intOfOK(raw); ok && parsed > 0 {
+			if parsed > 23 {
+				parsed = 23
+			}
+			s.DailyActivityHour = parsed
+		}
+	}
+	if raw, found := patch["agent_rules_enabled"]; found {
+		s.AgentRulesEnabled = boolOf(raw)
+	}
+	if raw, found := patch["agent_rules_platforms"]; found {
+		s.AgentRulesPlatforms = asPlatforms(raw)
+	}
+	if raw, found := patch["memory_prompt_enabled"]; found {
+		s.MemoryPromptEnabled = boolOf(raw)
+	}
+	if raw, found := patch["memory_prompt_platforms"]; found {
+		s.MemoryPromptPlatforms = asPlatforms(raw)
+	}
+	if raw, found := patch["memory_project_root"]; found {
+		s.MemoryProjectRoot = stringOf(raw)
+	}
+	if raw, found := patch["memory_system_file"]; found {
+		s.MemorySystemFile = stringOf(raw)
+	}
+	if raw, found := patch["commit_guard_continuations"]; found {
+		if parsed, ok := intOfOK(raw); ok {
+			s.CommitGuardContinuations = asContinuations(parsed)
+		}
+	}
+	if raw, found := patch["loop_guard_repeat"]; found {
+		if parsed, ok := intOfOK(raw); ok {
+			s.LoopGuardRepeat = asGuardNumber(parsed, s.LoopGuardRepeat, 2, 10)
+		}
+	}
+	if raw, found := patch["loop_guard_window"]; found {
+		if parsed, ok := intOfOK(raw); ok {
+			s.LoopGuardWindow = asGuardNumber(parsed, s.LoopGuardWindow, 5, 200)
 		}
 	}
 	s.mu.Unlock()
@@ -158,43 +582,49 @@ func (s *Settings) Update(enabled *bool, mode *string, percent *int, caseName *s
 	return s.View()
 }
 
-// UpdatePrompt is Update plus the two operator-prompt knobs. A prompt mode
-// outside the three known values is refused quietly, not stored (legacy
-// update() does the same).
-func (s *Settings) UpdatePrompt(enabled *bool, mode *string, percent *int, caseName *string, prompt *string, promptMode *string) map[string]any {
-	return s.updateAll(enabled, mode, percent, caseName, prompt, promptMode, nil)
+// IsPlatformEnabled reports whether platform may serve traffic (legacy
+// is_platform_enabled): an empty name is never a platform and stays enabled.
+func (s *Settings) IsPlatformEnabled(platform string) bool {
+	if s == nil {
+		return true
+	}
+	name := trimSpace(platform)
+	if name == "" {
+		return true
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, disabled := range s.DisabledPlatforms {
+		if disabled == name {
+			return false
+		}
+	}
+	return true
 }
 
-func (s *Settings) updateAll(enabled *bool, mode *string, percent *int, caseName *string, prompt *string, promptMode *string, requireStream *bool) map[string]any {
+// SetPlatformEnabled flips one platform in the deny-list, persists the
+// document and returns it (legacy set_platform_enabled).
+func (s *Settings) SetPlatformEnabled(platform string, enabled bool) map[string]any {
+	name := trimSpace(platform)
 	s.mu.Lock()
-	if enabled != nil {
-		s.CompressEnabled = *enabled
-	}
-	if mode != nil {
-		s.CompressMode = asCompressMode(*mode)
-	}
-	if percent != nil {
-		s.CompressTriggerPercent = clampPercent(*percent, s.CompressTriggerPercent)
-	}
-	if caseName != nil {
-		if *caseName == "client" || *caseName == "lower" {
-			s.ToolsNameCase = *caseName
+	if name != "" {
+		current := append([]string{}, s.DisabledPlatforms...)
+		next := make([]string, 0, len(current)+1)
+		for _, item := range current {
+			if item == name {
+				continue
+			}
+			next = append(next, item)
 		}
-	}
-	if prompt != nil {
-		s.SystemPrompt = *prompt
-	}
-	if promptMode != nil {
-		lowered := lowerString(*promptMode)
-		if lowered == "passthrough" || lowered == "append" || lowered == "replace" {
-			s.PromptMode = lowered
+		if !enabled {
+			next = append(next, name)
 		}
-	}
-	if requireStream != nil {
-		s.RequireStream = *requireStream
+		s.DisabledPlatforms = next
 	}
 	s.mu.Unlock()
-	_ = s.Save()
+	if name != "" {
+		_ = s.Save()
+	}
 	return s.View()
 }
 
@@ -215,52 +645,38 @@ func (s *Settings) Prompt() (systemPrompt string, mode string) {
 	return s.SystemPrompt, s.PromptMode
 }
 
-// UpdateFrom applies the console's merged map — the six known keys only,
-// everything else deliberately ignored; unknown keys never pollute the
-// document. String values carry the console's query-parameter spelling.
+// UpdateFrom applies the console's merged map: only the known runtime keys
+// are looked at, everything else is ignored. String values carry the
+// console's query-parameter spelling; the update() bounds and filters apply
+// exactly as legacy RuntimeSettings.update.
 func (s *Settings) UpdateFrom(patch map[string]any) map[string]any {
-	var enabled *bool
-	var mode *string
-	var percent *int
-	var caseName *string
-	if raw, found := patch["context_compress_enabled"]; found {
-		value := boolOf(raw)
-		enabled = &value
+	known := []string{
+		"require_stream", "search_prefetch_enabled", "context_compress_enabled",
+		"context_compress_mode", "context_compress_trigger_percent",
+		"tool_output_compress_enabled", "tool_output_archive_enabled",
+		"image_retain_rounds", "tools_name_case", "daily_activity_model",
+		"workbuddy_test_model", "daily_activity_enabled", "daily_activity_hour",
+		"system_prompt", "prompt_mode", "agent_rules_enabled",
+		"agent_rules_platforms", "memory_prompt_enabled", "memory_prompt_platforms",
+		"memory_project_root", "memory_system_file", "commit_guard_continuations",
+		"loop_guard_repeat", "loop_guard_window",
 	}
-	if raw, found := patch["context_compress_mode"]; found {
-		value := stringOf(raw)
-		mode = &value
+	applied := map[string]any{}
+	for _, key := range known {
+		if raw, found := patch[key]; found {
+			applied[key] = raw
+		}
 	}
-	if raw, found := patch["context_compress_trigger_percent"]; found {
-		value := intOf(raw)
-		percent = &value
-	}
-	if raw, found := patch["tools_name_case"]; found {
-		value := stringOf(raw)
-		caseName = &value
-	}
-	var prompt *string
-	var promptMode *string
 	// The operator prompt is only written when the patch carries a prompt
 	// mode (the console's prompt form); a partial patch that merely toggles
 	// require_stream must not blank it.
-	if raw, found := patch["prompt_mode"]; found {
-		value := stringOf(raw)
-		promptMode = &value
-		if rawPrompt, has := patch["system_prompt"]; has {
-			promptValue := stringOf(rawPrompt)
-			prompt = &promptValue
+	if _, hasMode := patch["prompt_mode"]; !hasMode {
+		delete(applied, "prompt_mode")
+		if _, hasPrompt := patch["system_prompt"]; hasPrompt {
+			applied["system_prompt"] = patch["system_prompt"]
 		}
-	} else if raw, found := patch["system_prompt"]; found {
-		promptValue := stringOf(raw)
-		prompt = &promptValue
 	}
-	var requireStream *bool
-	if raw, found := patch["require_stream"]; found {
-		value := boolOf(raw)
-		requireStream = &value
-	}
-	return s.updateAll(enabled, mode, percent, caseName, prompt, promptMode, requireStream)
+	return s.applyPatch(applied)
 }
 
 // SwitchSnapshot is the reduced, copy-safe view the forwarding client
@@ -374,6 +790,24 @@ func (s *Settings) Sidecar() (compressEnabled bool, compressMode string, trigger
 }
 
 // -- helpers ---------------------------------------------------------------
+
+// truthyOf is Python's bool(value) for a decoded JSON document: a non-empty
+// string is true (the legacy load reads bool(raw.get(...))), numbers are true
+// when non-zero, and absent/null is false. The console query spelling
+// ("false" meaning off) is boolOf's job, not this one.
+func truthyOf(value any) bool {
+	switch typed := value.(type) {
+	case bool:
+		return typed
+	case string:
+		return typed != ""
+	case float64:
+		return typed != 0
+	case int:
+		return typed != 0
+	}
+	return false
+}
 
 func boolOf(value any) bool {
 	switch typed := value.(type) {
