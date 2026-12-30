@@ -357,12 +357,20 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 	return &UpstreamError{Status: 502, Code: "upstream_error", Type: "upstream_error", Message: "grok stream exhausted attempts"}
 }
 
+// emitEvents drives one turn's SSE body through a fresh per-turn Driver, the
+// legacy _events generator: tool-call indices are renumbered to dense
+// 0-based seats keyed by the upstream output slot, blocks are framed on
+// blank lines and a trailing partial block is flushed. Unlike the legacy
+// generator the Driver's Close appends a fallback done marker when the
+// upstream never sent completed/incomplete/failed: the gateway's renderers
+// need one terminator per turn.
 func (c *Client) emitEvents(raw []byte, emit func(contracts.CanonicalEvent) error) *UpstreamError {
-	for _, chunk := range splitGrokSSE(string(raw)) {
-		for _, event := range EventsFromSSE(chunk) {
-			if err := emit(event); err != nil {
-				return &UpstreamError{Status: 502, Code: "upstream_error", Message: err.Error(), Cause: err}
-			}
+	driver := NewDriver()
+	events := driver.Feed(string(raw))
+	events = append(events, driver.Close()...)
+	for _, event := range events {
+		if err := emit(event); err != nil {
+			return &UpstreamError{Status: 502, Code: "upstream_error", Message: err.Error(), Cause: err}
 		}
 	}
 	return nil
