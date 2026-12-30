@@ -226,6 +226,8 @@ const (
 	ProtocolChat SinkProtocol = iota
 	// ProtocolMessages is the Anthropic Messages wire (/v1/messages).
 	ProtocolMessages
+	// ProtocolResponses is the OpenAI Responses wire (/v1/responses).
+	ProtocolResponses
 )
 
 // ForwardWithOptions is ForwardWithReport with the client protocol and the
@@ -629,4 +631,10 @@ func ParseMessages(data map[string]any, headers map[string]string) (contracts.Ca
 
 func ParseChat(data map[string]any, headers map[string]string) (contracts.CanonicalRequest, error) {
 	return coreprotocol.ParseChatRequest(data, coreprotocol.SessionKeyFromHeaders(headers))
+}
+
+// ParseResponses maps an OpenAI /v1/responses body onto the canonical request
+// (legacy parse_responses_request), session key from the same request headers.
+func ParseResponses(data map[string]any, headers map[string]string) (contracts.CanonicalRequest, error) {
+	return coreprotocol.ParseResponsesRequest(data, coreprotocol.SessionKeyFromHeaders(headers))
 }

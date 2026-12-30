@@ -3,6 +3,19 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-31 —— P8 第五十七片：OpenAI `/v1/responses` 第三出口
+
+- 网关新增 `POST /v1/responses`（OpenAI Responses 协议）：直连引擎支持流式
+  （`response.created` → `output_item.added` / `content_part.added` →
+  `output_text.delta` → `output_text.done` / `content_part.done` /
+  `output_item.done` → `response.completed`，含 `function_call` 工具项的
+  `function_call_arguments.delta/done`）与非流式（单条 `response` JSON 文档，
+  含 `output` 数组与 `usage`）；passthrough 模式本地校验后原样转发到旧网关。
+- 流式路径改为逐帧 writer 驱动，与非流式/整包渲染共用同一套语法；流中错误
+  以 `response.failed` 帧收尾，流前错误仍为真实 HTTP JSON 错误。
+- 鉴权（Bearer 或 `x-api-key`）、`require_stream` 仅流式开关、错误码呈现与前
+  两个出口一致；43 包全绿、三包 `-race` 绿、新增 14 项测试。
+
 ## 2026-12-31 —— P8 第五十六片：grok 流式工具调用下标稠密化接线
 
 - grok 的回复流现在经每回合独立的流驱动输出：上游 Responses 事件里的工具调用

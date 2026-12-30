@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	if s.Config.LegacyBase != "" || s.Config.ProvidersFile != "" {
 		mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 		mux.HandleFunc("POST /v1/messages", s.handleMessages)
+		mux.HandleFunc("POST /v1/responses", s.handleResponses)
 	}
 	return s.withRequestID(s.withAccessLog(mux))
 }

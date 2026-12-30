@@ -60,9 +60,12 @@ func newStreamSink(model string, out func(string) error) *streamSink {
 // buffered.
 func newRouteSink(model string, out func(string) error, protocol SinkProtocol, stream bool) *streamSink {
 	var writer streamWriter
-	if protocol == ProtocolMessages {
+	switch protocol {
+	case ProtocolMessages:
 		writer = render.NewMessagesStreamWriter(model)
-	} else {
+	case ProtocolResponses:
+		writer = render.NewResponsesStreamWriter(model)
+	default:
 		writer = render.NewChatStreamWriter(model)
 	}
 	return &streamSink{writer: writer, out: out, model: model, protocol: protocol, stream: stream}
@@ -189,6 +192,8 @@ func (s *streamSink) finishBuffered(err error) (int, error) {
 	switch s.protocol {
 	case ProtocolMessages:
 		document = render.MessagesResponse(s.model, result)
+	case ProtocolResponses:
+		document = render.ResponsesResponse(s.model, result)
 	default:
 		document = render.ChatCompletionResponse(s.model, result)
 	}
