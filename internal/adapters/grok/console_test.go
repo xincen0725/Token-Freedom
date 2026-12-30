@@ -1,6 +1,7 @@
 package grok_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -108,23 +109,25 @@ func TestPickRotationAndQuotaWall(t *testing.T) {
 	accounts := []grok.Account{
 		mk("u1", true), mk("u2", true), mk("u3", true),
 	}
-	picked, exhausted := grok.Pick(accounts, 0, nil)
-	if exhausted != nil || picked == nil || picked.UID != "u1" {
-		t.Fatalf("pick 0: %v %v", picked, exhausted)
+	picked, err := grok.Pick(accounts, 0, nil)
+	if err != nil || picked == nil || picked.UID != "u1" {
+		t.Fatalf("pick 0: %v %v", picked, err)
 	}
-	picked, exhausted = grok.Pick(accounts, 1, nil)
-	if exhausted != nil || picked == nil || picked.UID != "u2" {
-		t.Fatalf("pick 1: %v %v", picked, exhausted)
+	picked, err = grok.Pick(accounts, 1, nil)
+	if err != nil || picked == nil || picked.UID != "u2" {
+		t.Fatalf("pick 1: %v %v", picked, err)
 	}
-	// Disabled rows are never served.
+	// Disabled rows are never served: with nothing ready the pool answers
+	// NoCapacity (503), not the quota wall.
 	accounts[0].Enabled = false
 	accounts[1].Enabled = false
 	accounts[2].Enabled = false
-	_, exhausted = grok.Pick(accounts, 0, nil)
-	if exhausted == nil {
-		t.Fatal("all-disabled must exhaust the pool")
+	_, err = grok.Pick(accounts, 0, nil)
+	var noCapacity *grok.NoCapacityError
+	if !errors.As(err, &noCapacity) {
+		t.Fatalf("all-disabled must answer NoCapacity, got %T %v", err, err)
 	}
-	// All quota-paused: the wall names the earliest reopen.
+	// All quota-paused: the wall names the earliest reopen as Retry-After.
 	now := nowSeconds()
 	accounts = []grok.Account{
 		{UID: "a", AccessToken: "x", RefreshToken: "r", Enabled: true,
@@ -132,9 +135,16 @@ func TestPickRotationAndQuotaWall(t *testing.T) {
 		{UID: "b", AccessToken: "x", RefreshToken: "r", Enabled: true,
 			ExpiresAt: now + 90000, QuotaPausedUntil: now + 120},
 	}
-	_, exhausted = grok.Pick(accounts, 0, nil)
-	if exhausted == nil || exhausted.RetryAfter <= 0 {
-		t.Fatalf("wall: %v", exhausted)
+	_, err = grok.Pick(accounts, 0, nil)
+	var wall *grok.QuotaExhausted
+	if !errors.As(err, &wall) || wall.RetryAfter <= 0 || wall.RetryAfter > 121 {
+		t.Fatalf("wall: %v", err)
+	}
+	if wall.RetryAfter <= 100 {
+		t.Fatalf("wall must carry the earliest reopen (b, ~120 s), got %v", wall.RetryAfter)
+	}
+	if !strings.Contains(wall.Error(), "reopens around") {
+		t.Fatalf("wall message: %q", wall.Error())
 	}
 }
 

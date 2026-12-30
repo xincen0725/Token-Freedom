@@ -471,9 +471,19 @@ func (r *Registry) forwardGrok(
 	out func(string) error,
 ) (int, error) {
 	sink := newStreamSink(model, out)
+	var err error
+	if dispatcher := r.grokDispatcher(provider); dispatcher != nil {
+		// File-backed pool: every turn takes the next usable seat, paces it,
+		// parks a free-usage wall and rotates within the turn.
+		err = r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+			return dispatcher.Stream(parsed, attemptEmit)
+		})
+		err = grokPoolRefusal(provider.ID, err)
+		return sink.finish(err)
+	}
+	// No state file: the bundle/env credential is a single-shot sender.
 	client := grokClientFromConfig(provider)
-	r.attachGrokRenewal(client, provider)
-	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
+	err = r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr
 		}

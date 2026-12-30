@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -8,6 +9,7 @@ import (
 	"github.com/xincen0725/token-freedom/internal/adapters/codearts"
 	"github.com/xincen0725/token-freedom/internal/adapters/grok"
 	"github.com/xincen0725/token-freedom/internal/adapters/vibe"
+	"github.com/xincen0725/token-freedom/internal/core/guards"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
 )
 
@@ -36,13 +38,14 @@ type codeartsLive struct {
 	stateFile string // "" = no on-disk owner
 }
 
-// grokLive is the gateway-live grok login: one Account mutated in place by
-// renewals under its own refresh lock, plus the shared state pool that
-// adoption reloads and rotations are written back to.
+// grokLive is the gateway-live grok pool: the state pool loaded once per
+// provider id and the dispatcher that rotates over its live rows (renewals
+// mutate a row in place under its refresh lock and write the rotation back
+// through the pool; a quota wall parks the row on disk and in the shared
+// guard store).
 type grokLive struct {
-	account  *grok.Account
-	pool     *grok.Pool
-	exchange grok.TokenExchanger
+	dispatcher *grok.PoolDispatcher
+	quota      *guards.QuotaState
 }
 
 var (
@@ -59,6 +62,10 @@ var (
 	// one provider id (tests and an in-process issuer). Nil keeps real HTTP
 	// to OIDCTokenURL through the account's own exit.
 	GrokRenewExchanger = map[string]grok.TokenExchanger{}
+	// GrokPoolWait replaces the per-account RPM gate sleeper on every grok
+	// dispatcher built afterwards; nil sleeps the real interval. Tests inject
+	// a recorder so pacing costs no wall time.
+	GrokPoolWait func(seconds float64)
 )
 
 // grokExchangerFunc adapts a closure to grok.TokenExchanger.
@@ -203,18 +210,35 @@ func (r *Registry) codeartsLive(provider *providers.ProviderConfig) *codeartsLiv
 	return live
 }
 
-// attachGrokRenewal wires the shared live login, pool and exchanger onto a
-// per-turn grok client. Only a login loaded from an owned state file is
-// renewable; the TF_GROK_BUNDLE smoke credential (and an absent/empty
-// state file) stays a single-shot sender.
-func (r *Registry) attachGrokRenewal(client *grok.Client, provider *providers.ProviderConfig) {
+// grokDispatcher returns the gateway-live dispatcher for a grok provider, or
+// nil when no state file exists at all (the TF_GROK_BUNDLE smoke credential
+// is then a single-shot sender). A state file that exists but holds no
+// usable row still yields a dispatcher: every turn answers the pool refusal
+// (503 no_capacity, or 429 quota_exhausted while every row is walled)
+// instead of silently falling back to the bundle.
+func (r *Registry) grokDispatcher(provider *providers.ProviderConfig) *grok.PoolDispatcher {
 	live := r.grokLive(provider)
 	if live == nil {
-		return
+		return nil
 	}
-	client.Live = live.account
-	client.Pool = live.pool
-	client.Exchange = live.exchange
+	return live.dispatcher
+}
+
+// grokGuardsPath resolves the shared guard store: the registry's own state
+// dir (TF_STATE_DIR in main), else APIHUB_STATE_DIR/guards.json, else
+// APIHUB_DATA_DIR/state/guards.json. Empty means no owned directory: the
+// store then lives in memory only and never writes into the checkout.
+func grokGuardsPath(stateDir string) string {
+	if stateDir != "" {
+		return filepath.Join(stateDir, "guards.json")
+	}
+	if dir := os.Getenv("APIHUB_STATE_DIR"); dir != "" {
+		return filepath.Join(dir, "guards.json")
+	}
+	if dir := os.Getenv("APIHUB_DATA_DIR"); dir != "" {
+		return filepath.Join(dir, "state", "guards.json")
+	}
+	return ""
 }
 
 func (r *Registry) grokLive(provider *providers.ProviderConfig) *grokLive {
@@ -229,29 +253,67 @@ func (r *Registry) grokLive(provider *providers.ProviderConfig) *grokLive {
 		return nil
 	}
 	pool := grok.NewPool(statePath)
-	rows := pool.Accounts()
-	chosen := -1
-	for index := range rows {
-		status := grok.StatusOf(&rows[index])
-		if status == "ready" || status == "quota" {
-			chosen = index
-			break
+	platform := provider.Platform
+	if platform == "" {
+		platform = "grok"
+	}
+	ttl := map[string]float64{}
+	if provider.QuotaTTLSeconds > 0 {
+		ttl[platform] = provider.QuotaTTLSeconds
+	}
+	quota := guards.NewQuotaState(grokGuardsPath(r.StateDir), ttl)
+	dispatcher := grok.NewPoolDispatcher(pool)
+	dispatcher.Policy = grok.PoolPolicy{Platform: provider.Platform, Realm: provider.Realm, MaxRPM: provider.MaxRPM}
+	dispatcher.Quota = quota
+	if GrokPoolWait != nil {
+		dispatcher.Wait = GrokPoolWait
+	}
+	if injected, ok := GrokRenewExchanger[provider.ID]; ok && injected != nil {
+		dispatcher.Exchange = injected
+	} else {
+		// Production refresh exits through the picked account's own proxy
+		// (legacy _exit_for: the account's proxy, else a sibling's, else the
+		// provider's).
+		dispatcher.ExchangerFor = func(account *grok.Account) grok.TokenExchanger {
+			return grokExchangerFunc(func(form map[string]string) (*grok.ExchangeResult, error) {
+				return (&grok.HTTPExchanger{Proxy: account.Snapshot().Proxy}).Exchange(form)
+			})
 		}
 	}
-	if chosen < 0 {
-		return nil
-	}
-	live := &grokLive{pool: pool}
-	account := rows[chosen]
-	live.account = &account
-	if injected, ok := GrokRenewExchanger[provider.ID]; ok && injected != nil {
-		live.exchange = injected
-	} else {
-		live.exchange = grokExchangerFunc(func(form map[string]string) (*grok.ExchangeResult, error) {
-			proxy := live.account.Snapshot().Proxy
-			return (&grok.HTTPExchanger{Proxy: proxy}).Exchange(form)
-		})
-	}
+	live := &grokLive{dispatcher: dispatcher, quota: quota}
 	pools.grok[provider.ID] = live
 	return live
+}
+
+// grokPoolRefusal turns the dispatcher's pool refusals into the route-level
+// refusal the HTTP layer renders with their own status, envelope words and
+// Retry-After (legacy GrokNativeClient._pick raising errors.QuotaExhausted /
+// errors.NoCapacity straight through resilient_stream, which never retries
+// or cools a provider on them):
+//   - every ready account walled: 429 quota_exhausted rate_limit_error with
+//     Retry-After = seconds until the earliest park lapses;
+//   - no ready account at all: 503 no_capacity server_error, no Retry-After.
+//
+// Any other error passes through untouched.
+func grokPoolRefusal(providerID string, err error) error {
+	var wall *grok.QuotaExhausted
+	if errors.As(err, &wall) {
+		refusal := &RefusalError{
+			Status: 429, Code: "quota_exhausted", Type: "rate_limit_error",
+			Message: wall.Error(), ProviderID: providerID,
+		}
+		if wall.RetryAfter > 0 {
+			wait := wall.RetryAfter
+			refusal.RetryAfter = &wait
+		}
+		return refusal
+	}
+	var noCapacity *grok.NoCapacityError
+	if errors.As(err, &noCapacity) {
+		return &RefusalError{
+			Status: 503, Code: "no_capacity", Type: "server_error",
+			Message: noCapacity.Error(), ProviderID: providerID,
+		}
+	}
+	return err
 }

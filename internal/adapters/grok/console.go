@@ -4,7 +4,6 @@
 package grok
 
 import (
-	"errors"
 	"fmt"
 	"time"
 
@@ -29,17 +28,34 @@ func (a *Account) Renewable() bool {
 				float64(time.Now().UnixNano())/1e9-a.RefreshRevokedAt >= renewal.RevokeRetryAfter))
 }
 
-// ErrNoCapacity is the no-ready-account verdict.
-var ErrNoCapacity = errors.New("no grok account available")
+// NoCapacityError is the no-ready-account verdict (legacy errors.NoCapacity:
+// HTTP 503, code no_capacity, type server_error). ErrNoCapacity is the
+// sentinel errors.Is matches.
+type NoCapacityError struct{ Message string }
 
-// QuotaExhausted names the rolling-window wall with its earliest reopen.
+func (e *NoCapacityError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return "no grok account available"
+}
+
+func (e *NoCapacityError) Is(target error) bool { return target == ErrNoCapacity }
+
+// ErrNoCapacity is the no-ready-account verdict.
+var ErrNoCapacity error = &NoCapacityError{}
+
+// QuotaExhausted is the all-accounts-walled answer (legacy
+// errors.QuotaExhausted: HTTP 429, code quota_exhausted, type
+// rate_limit_error). RetryAfter is the whole number of seconds until the
+// earliest park lapses (0 when the pool has no stamp for any row); Earliest
+// is that park stamp in epoch seconds (0 when unknown).
 type QuotaExhausted struct {
 	RetryAfter float64
+	Earliest   float64
 }
 
-func (e *QuotaExhausted) Error() string {
-	return "every grok account's free usage is exhausted (rolling 24 h window)"
-}
+func (e *QuotaExhausted) Error() string { return QuotaExhaustedMessage(e.Earliest) }
 
 // StatusOf is the one readiness verdict, shared by console and
 // dispatcher. Verdict -> enabled -> quota -> tokenless -> expired ->
@@ -112,47 +128,69 @@ func min(a, b int) int {
 	return b
 }
 
-// Pick rotates over the pool. “ready“ and “quota“ rows sit in the
-// same candidate list (a quota row is healthy, only its window is
-// spent); usable rows exclude quota-paused; the rotation starts from a
-// cursor rather than index 0 so equal accounts spread the load.
-func Pick(accounts []Account, cursor int, blocked func(uid string) bool) (*Account, *QuotaExhausted) {
-	ready := []*Account{}
+// Pick rotates over the pool. "ready" and "quota" rows sit in the same
+// candidate list (a quota row is healthy, only its window is spent); usable
+// rows exclude quota-paused and guard-blocked ones; the rotation starts from
+// the cursor rather than index 0 so equal accounts spread the load.
+//
+// The failure is typed like legacy _pick: no ready/quota row at all is
+// *NoCapacityError (503); rows exist but all are walled is *QuotaExhausted
+// (429, Retry-After from the earliest park when the pool knows one).
+func Pick(accounts []Account, cursor int, blocked func(uid string) bool) (*Account, error) {
+	index, err := selectSeat(accounts, cursor, blocked, nowWallSeconds())
+	if err != nil {
+		return nil, err
+	}
+	return &accounts[index], nil
+}
+
+// selectSeat is the shared legacy _pick over value rows; the dispatcher runs
+// it over snapshots of its live rows and maps the index back. cursor is the
+// rotating seat offset (the caller owns advancing it).
+func selectSeat(accounts []Account, cursor int, blocked func(uid string) bool, now float64) (int, error) {
+	ready := make([]int, 0, len(accounts))
 	for index := range accounts {
-		account := &accounts[index]
-		status := StatusOf(account)
+		status := StatusOf(&accounts[index])
 		if status == "ready" || status == "quota" {
-			ready = append(ready, account)
+			ready = append(ready, index)
 		}
 	}
 	if len(ready) == 0 {
-		return nil, &QuotaExhausted{RetryAfter: 0}
+		return -1, &NoCapacityError{}
 	}
-	usable := []*Account{}
+	usable := make([]int, 0, len(ready))
 	earliest := 0.0
-	for _, account := range ready {
+	for _, index := range ready {
+		account := &accounts[index]
 		if !account.QuotaPaused() && (blocked == nil || !blocked(account.UID)) {
-			usable = append(usable, account)
+			usable = append(usable, index)
 		}
 		if account.QuotaPausedUntil > 0 && (earliest == 0 || account.QuotaPausedUntil < earliest) {
 			earliest = account.QuotaPausedUntil
 		}
 	}
 	if len(usable) == 0 {
-		if earliest == 0 {
-			return nil, &QuotaExhausted{RetryAfter: 0}
+		wall := &QuotaExhausted{}
+		if earliest > 0 {
+			wall.Earliest = earliest
+			// Legacy: headers["Retry-After"] = str(max(1, int(retry_after))).
+			seconds := float64(int(earliest - now))
+			if seconds < 1 {
+				seconds = 1
+			}
+			wall.RetryAfter = seconds
 		}
-		remaining := earliest - float64(time.Now().UnixNano())/1e9
-		if remaining < 0 {
-			remaining = 0
-		}
-		return nil, &QuotaExhausted{RetryAfter: remaining}
+		return -1, wall
 	}
 	seat := cursor % len(usable)
 	if seat < 0 {
 		seat += len(usable)
 	}
 	return usable[seat], nil
+}
+
+func nowWallSeconds() float64 {
+	return float64(time.Now().UnixNano()) / 1e9
 }
 
 // QuotaExhaustedMessage formats the all-paused reopen time.

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -332,28 +333,175 @@ func (p *Pool) Reload() bool {
 func (p *Pool) ReloadQuiet() { p.reload() }
 
 func (p *Pool) reload() {
-	accounts := []Account{}
-	raw, err := os.ReadFile(p.path)
-	if err != nil || p.path == "" {
-		p.mu.Lock()
-		p.accounts = accounts
-		p.mu.Unlock()
-		return
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	accounts, ok := []Account{}, false
+	if p.path != "" {
+		if raw, err := os.ReadFile(p.path); err == nil {
+			if parsed, good := parseStateRows(raw); good {
+				accounts, ok = parsed, true
+			}
+		}
 	}
+	if !ok {
+		accounts = []Account{}
+	}
+	p.accounts = accounts
+}
+
+// Upsert replaces the row with this uid (or appends) and persists.
+func (p *Pool) Upsert(account Account) error {
+	p.mu.Lock()
+	found := false
+	for index := range p.accounts {
+		if p.accounts[index].UID == account.UID {
+			if p.accounts[index].refreshMu != nil {
+				// Keep the live lock identity: other goroutines hold it.
+				lock := p.accounts[index].refreshMu
+				account.refreshMu = lock
+			}
+			p.accounts[index] = account
+			found = true
+			break
+		}
+	}
+	if !found {
+		account.refreshMu = nil
+		p.accounts = append(p.accounts, account)
+	}
+	p.mu.Unlock()
+	return p.Save()
+}
+
+// Update persists a per-row change to the state file as it is on disk right
+// now: it re-reads the file, lets mutate edit only the named row (a copy of
+// whatever is stored, keeping that row's other fields), and writes the merged
+// rows back atomically. Rows that only exist on disk or in memory stay where
+// they are; the live row keeps its refresh lock and the pool's view of that
+// row takes the mutated value. The wall-clock field is merged even when the
+// in-memory copy is older than the file. Returns the store error, if any.
+func (p *Pool) Update(uid string, mutate func(row *Account)) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	stored := p.readFileLocked()
+	rows := make([]Account, 0, len(stored)+len(p.accounts))
+	seen := map[string]bool{}
+	for _, row := range stored {
+		if row.UID == uid {
+			mutate(&row)
+			seen[uid] = true
+		}
+		rows = append(rows, row)
+	}
+	if !seen[uid] {
+		for index := range p.accounts {
+			if p.accounts[index].UID == uid {
+				row := p.accounts[index]
+				row.refreshMu = nil
+				mutate(&row)
+				rows = append(rows, row)
+				seen[uid] = true
+				break
+			}
+		}
+	}
+	if !seen[uid] {
+		return fmt.Errorf("grok pool: no row %q", uid)
+	}
+	// Fold the mutated rows back into the live pool by uid, appending rows
+	// that only the file had so Save writes them too.
+	for _, row := range rows {
+		found := false
+		for index := range p.accounts {
+			if p.accounts[index].UID == row.UID {
+				lock := p.accounts[index].refreshMu
+				row.refreshMu = lock
+				p.accounts[index] = row
+				found = true
+				break
+			}
+		}
+		if !found {
+			row.refreshMu = nil
+			p.accounts = append(p.accounts, row)
+		}
+	}
+	return p.saveLocked()
+}
+
+// readFileLocked parses the state file into rows (nil when missing or
+// unreadable). p.mu must be held.
+func (p *Pool) readFileLocked() []Account {
+	if p.path == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(p.path)
+	if err != nil {
+		return nil
+	}
+	rows, ok := parseStateRows(raw)
+	if !ok {
+		return nil
+	}
+	return rows
+}
+
+// Save persists the pool atomically so a crash cannot truncate it.
+func (p *Pool) Save() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.saveLocked()
+}
+
+func (p *Pool) saveLocked() error {
+	if p.path == "" {
+		return nil
+	}
+	rows := map[string]any{}
+	for _, account := range p.accounts {
+		rows[account.UID] = map[string]any{
+			"access_token":       account.AccessToken,
+			"refresh_token":      account.RefreshToken,
+			"user_id":            account.UserID,
+			"team_id":            account.TeamID,
+			"email":              account.Email,
+			"label":              account.Label,
+			"enabled":            account.Enabled,
+			"expires_at":         account.ExpiresAt,
+			"agent_id":           account.AgentID,
+			"egress_id":          account.EgressID,
+			"proxy":              account.Proxy,
+			"refresh_revoked":    account.RefreshRevoked,
+			"refresh_revoked_at": account.RefreshRevokedAt,
+			"refresh_error":      account.RefreshError,
+			"quota_paused_until": account.QuotaPausedUntil,
+			"quota":              account.Quota,
+		}
+	}
+	raw, err := json.MarshalIndent(map[string]any{"accounts": rows}, "", " ")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(p.path)
+	_ = os.MkdirAll(dir, 0o755)
+	tmp := p.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p.path)
+}
+
+// parseStateRows reads the {"accounts": {uid: {...}}} document into rows.
+func parseStateRows(raw []byte) ([]Account, bool) {
 	var doc map[string]any
 	if json.Unmarshal(raw, &doc) != nil {
-		p.mu.Lock()
-		p.accounts = accounts
-		p.mu.Unlock()
-		return
+		return nil, false
 	}
 	rows, ok := doc["accounts"].(map[string]any)
 	if !ok {
-		p.mu.Lock()
-		p.accounts = accounts
-		p.mu.Unlock()
-		return
+		return nil, false
 	}
+	accounts := []Account{}
 	for uid, rowValue := range rows {
 		row, ok := rowValue.(map[string]any)
 		if !ok {
@@ -384,74 +532,11 @@ func (p *Pool) reload() {
 		}
 		accounts = append(accounts, account)
 	}
-	p.mu.Lock()
-	p.accounts = accounts
-	p.mu.Unlock()
-}
-
-// Upsert replaces the row with this uid (or appends) and persists.
-func (p *Pool) Upsert(account Account) error {
-	p.mu.Lock()
-	found := false
-	for index := range p.accounts {
-		if p.accounts[index].UID == account.UID {
-			if p.accounts[index].refreshMu != nil {
-				// Keep the live lock identity: other goroutines hold it.
-				lock := p.accounts[index].refreshMu
-				account.refreshMu = lock
-			}
-			p.accounts[index] = account
-			found = true
-			break
-		}
-	}
-	if !found {
-		account.refreshMu = nil
-		p.accounts = append(p.accounts, account)
-	}
-	p.mu.Unlock()
-	return p.Save()
-}
-
-// Save persists the pool atomically so a crash cannot truncate it.
-func (p *Pool) Save() error {
-	if p.path == "" {
-		return nil
-	}
-	p.mu.Lock()
-	rows := map[string]any{}
-	for _, account := range p.accounts {
-		rows[account.UID] = map[string]any{
-			"access_token":       account.AccessToken,
-			"refresh_token":      account.RefreshToken,
-			"user_id":            account.UserID,
-			"team_id":            account.TeamID,
-			"email":              account.Email,
-			"label":              account.Label,
-			"enabled":            account.Enabled,
-			"expires_at":         account.ExpiresAt,
-			"agent_id":           account.AgentID,
-			"egress_id":          account.EgressID,
-			"proxy":              account.Proxy,
-			"refresh_revoked":    account.RefreshRevoked,
-			"refresh_revoked_at": account.RefreshRevokedAt,
-			"refresh_error":      account.RefreshError,
-			"quota_paused_until": account.QuotaPausedUntil,
-			"quota":              account.Quota,
-		}
-	}
-	raw, err := json.MarshalIndent(map[string]any{"accounts": rows}, "", " ")
-	p.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(p.path)
-	_ = os.MkdirAll(dir, 0o755)
-	tmp := p.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p.path)
+	// Go maps lose the file's order. Save writes the rows sorted by uid, so
+	// reading them back sorted is the same order the file holds: the
+	// round-robin seats stay deterministic across reloads and restarts.
+	sort.Slice(accounts, func(i, j int) bool { return accounts[i].UID < accounts[j].UID })
+	return accounts, true
 }
 
 func floatOf(value any) float64 {

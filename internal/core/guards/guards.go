@@ -4,6 +4,10 @@
 package guards
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -110,6 +114,220 @@ type QuotaStore interface {
 	QuotaUnit(platform, realm, uid string) string
 	// ReserveCredits returns the operator's credit floor for a platform.
 	ReserveCredits(platform string) float64
+}
+
+// QuotaState is the writable guard store behind QuotaBlocked (legacy
+// providers/guards.py quota section: set_quota / quota_remaining /
+// clear_quota). One shared JSON file holds the quota records; a record
+// is keyed platform:realm:uid and carries the balance plus the unit it
+// is denominated in.
+type QuotaState struct {
+	mu      sync.Mutex
+	path    string
+	rows    map[string]QuotaRecord
+	ttl     map[string]float64
+	nowFunc func() float64
+	// extra holds the other top-level sections of the shared guard file
+	// (legacy "bans"); they are written back untouched so this store never
+	// erases a section it does not own.
+	extra map[string]any
+}
+
+// QuotaRecord is one recorded balance.
+type QuotaRecord struct {
+	Remaining *float64 `json:"remaining"`
+	Unit      string   `json:"unit,omitempty"`
+	At        float64  `json:"at,omitempty"`
+	ResetAt   float64  `json:"reset_at,omitempty"`
+}
+
+func quotaKey(platform, realm, uid string) string {
+	if realm == "" {
+		realm = "intl"
+	}
+	return platform + ":" + realm + ":" + uid
+}
+
+// NewQuotaState loads the guard store at path (missing or unreadable is an
+// empty store). ttlByPlatform maps a platform to how long one recorded
+// balance stays trustworthy; "*" is the default for unlisted platforms
+// (legacy install_quota_ttl). A zero ttl keeps spent balances in memory
+// only (the legacy default).
+func NewQuotaState(path string, ttlByPlatform map[string]float64) *QuotaState {
+	state := &QuotaState{
+		path: path, rows: map[string]QuotaRecord{}, ttl: map[string]float64{},
+		nowFunc: func() float64 { return float64(time.Now().UnixNano()) / 1e9 },
+	}
+	for platform, seconds := range ttlByPlatform {
+		if seconds > 0 {
+			state.ttl[platform] = seconds
+		}
+	}
+	state.load()
+	return state
+}
+
+func (s *QuotaState) ttlFor(platform string) float64 {
+	if seconds, ok := s.ttl[platform]; ok {
+		return seconds
+	}
+	return s.ttl["*"]
+}
+
+// SetNow replaces the wall clock (tests advance it without sleeping).
+func (s *QuotaState) SetNow(now func() float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if now != nil {
+		s.nowFunc = now
+	}
+}
+
+func (s *QuotaState) load() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, err := os.ReadFile(s.path)
+	if err != nil || s.path == "" {
+		return
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil {
+		return
+	}
+	s.extra = map[string]any{}
+	for key, value := range doc {
+		if key != "quota" {
+			s.extra[key] = value
+		}
+	}
+	rows, ok := doc["quota"].(map[string]any)
+	if !ok {
+		return
+	}
+	now := s.nowFunc()
+	for key, value := range rows {
+		row, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		remainingVal, ok := row["remaining"].(float64)
+		if !ok {
+			continue
+		}
+		at, _ := row["at"].(float64)
+		platform := key
+		if colon := strings.IndexByte(key, ':'); colon >= 0 {
+			platform = key[:colon]
+		}
+		if ttl := s.ttlFor(platform); ttl > 0 && now-at > ttl {
+			continue
+		}
+		record := QuotaRecord{Remaining: &remainingVal, At: at}
+		if unit, ok := row["unit"].(string); ok {
+			record.Unit = strings.ToLower(strings.TrimSpace(unit))
+		}
+		if reset, ok := row["reset_at"].(float64); ok && reset > 0 {
+			record.ResetAt = reset
+		}
+		s.rows[key] = record
+	}
+}
+
+func (s *QuotaState) saveLocked() {
+	if s.path == "" {
+		return
+	}
+	payload := map[string]any{}
+	for key, value := range s.extra {
+		payload[key] = value
+	}
+	payload["quota"] = s.rows
+	raw, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(s.path), 0o755)
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, s.path)
+}
+
+// SetQuota records a balance (nil = unknown), the unit it is denominated
+// in and an optional refill stamp. A spent balance is written to disk only
+// when a ttl or a refill stamp gives it an end; otherwise it stays in
+// memory (persisting it would park the account forever). A healthy reading
+// retires a stale refill stamp.
+func (s *QuotaState) SetQuota(platform, realm, uid string, remaining *float64, unit string, resetAt *float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := quotaKey(platform, realm, uid)
+	record := s.rows[key]
+	record.Remaining = remaining
+	record.At = s.nowFunc()
+	if unit != "" {
+		record.Unit = strings.ToLower(strings.TrimSpace(unit))
+	}
+	if resetAt != nil && *resetAt > 0 {
+		record.ResetAt = *resetAt
+	} else if remaining != nil && *remaining > 0 {
+		record.ResetAt = 0
+	}
+	s.rows[key] = record
+	keeps := s.ttlFor(platform) > 0 || record.ResetAt > 0
+	if remaining != nil && keeps {
+		s.saveLocked()
+	}
+}
+
+// QuotaRemaining returns the recorded balance (nil when unknown or stale).
+// A recorded refill stamp ends a recorded zero even before the ttl lapses;
+// the vendor's clock is the better answer. QuotaState satisfies
+// guards.QuotaStore.
+func (s *QuotaState) QuotaRemaining(platform, realm, uid string) (float64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := quotaKey(platform, realm, uid)
+	record, ok := s.rows[key]
+	if !ok || record.Remaining == nil {
+		return 0, false
+	}
+	now := s.nowFunc()
+	if *record.Remaining <= 0 && record.ResetAt > 0 && now >= record.ResetAt {
+		delete(s.rows, key)
+		return 0, false
+	}
+	if ttl := s.ttlFor(platform); ttl > 0 && record.At > 0 && now-record.At > ttl {
+		delete(s.rows, key)
+		return 0, false
+	}
+	return *record.Remaining, true
+}
+
+// QuotaUnit returns the unit of the recorded balance, "" if unknown.
+func (s *QuotaState) QuotaUnit(platform, realm, uid string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rows[quotaKey(platform, realm, uid)].Unit
+}
+
+// ReserveCredits is the operator's credit floor for a platform (0 when no
+// limit store was installed).
+func (s *QuotaState) ReserveCredits(platform string) float64 { return 0 }
+
+// ClearQuota forgets everything recorded for one account (a served turn is
+// proof the wall is gone). Returns whether anything was dropped.
+func (s *QuotaState) ClearQuota(platform, realm, uid string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := quotaKey(platform, realm, uid)
+	if _, ok := s.rows[key]; !ok {
+		return false
+	}
+	delete(s.rows, key)
+	s.saveLocked()
+	return true
 }
 
 // QuotaBlocked reports whether the recorded balance forbids another
