@@ -416,8 +416,12 @@ func (r *Registry) forwardCodearts(
 		})
 		return sink.finish(err)
 	}
-	// No state file: the bundle/env credential is a single-shot sender.
+	// No state file: the bundle/env credential is a single-shot sender. It
+	// still shares one per-account seat table per provider across turns
+	// (legacy self._seats), and a saturated seat answers PoolBusy.
 	client := codeartsClientFromConfig(provider)
+	client.Seats = r.codeartsBundleSeats(provider.ID)
+	client.SeatWait = codeartsSeatWait()
 	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr

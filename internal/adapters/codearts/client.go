@@ -46,6 +46,37 @@ type Client struct {
 	// the credit-exhaustion ladder. The pool dispatcher binds it to
 	// ClearCreditStreak; the callback receives the live target account.
 	OnServed func(account *Account)
+	// Seats, when non-nil, is the shared per-account concurrency table
+	// (legacy self._seats). A turn occupies one seat of the account it is
+	// about to send as — after any pre-turn renewal, before the HTTP
+	// request — and refunds it when the turn ends (legacy _stream_one's
+	// try/finally around seat.acquire()). Nil sends without a seat budget.
+	Seats *Seats
+	// SeatWait bounds the wait for a free seat; zero uses SeatWaitSeconds.
+	SeatWait time.Duration
+}
+
+// acquireSeat occupies one concurrency seat for account, waiting up to the
+// seat wait. It returns the refund on success, or the legacy PoolBusy error
+// ("CodeArts 账号并发已满（2/2），请稍后重试", 429 pool_busy, Retry-After 5)
+// when the whole wait passed with the budget still spent.
+func (c *Client) acquireSeat(account *Account) (func(), *UpstreamError) {
+	if c.Seats == nil {
+		return func() {}, nil
+	}
+	wait := c.SeatWait
+	if wait <= 0 {
+		wait = time.Duration(SeatWaitSeconds * float64(time.Second))
+	}
+	key := account.UID()
+	if key == "" {
+		key = account.AccessKey
+	}
+	seat := c.Seats.For(key)
+	if !seat.Acquire(wait) {
+		return nil, PoolBusyError(SeatBusyMessage(), SeatWaitSeconds)
+	}
+	return seat.Release, nil
 }
 
 func (c *Client) chatURL() string {
@@ -124,6 +155,19 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 		}
 		account = c.Renewer.Snapshot(target)
 	}
+	// Concurrency budget: the upstream counts sessions by user-session-id
+	// and answers TM.00001041 on the fourth. A turn waits up to the seat
+	// wait for one of this account's seats, then gives up with PoolBusy;
+	// the seat is refunded whenever the turn ends (legacy finally block).
+	seatAccount := &c.Account
+	if c.Live != nil {
+		seatAccount = c.Live
+	}
+	release, busyErr := c.acquireSeat(seatAccount)
+	if busyErr != nil {
+		return busyErr
+	}
+	defer release()
 	response, transportErr := transport.Do("POST", url, signedHeaders(account, url, payload), payload)
 	if transportErr != nil {
 		return transportFailure(transportErr)

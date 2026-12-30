@@ -5,6 +5,7 @@ package codearts
 
 import (
 	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -55,6 +56,39 @@ const (
 // giving up. A variable so tests can shrink it; production reads the legacy
 // value 4.
 var CreditProbeCap = 4
+
+// Seat-budget constants from legacy providers/codearts_native.py
+// (_stream_one: `await asyncio.wait_for(seat.acquire(), timeout=5.0)`).
+const (
+	// SeatWaitSeconds is how long a turn waits for one of the account's
+	// MaxSessions seats before answering PoolBusy. The upstream counts
+	// sessions by user-session-id and allows 3; the adapter keeps one in
+	// reserve for a console probe.
+	SeatWaitSeconds = 5.0
+)
+
+// SeatBusyMessage is the legacy PoolBusy text raised when the wait for a
+// seat runs out: f"CodeArts 账号并发已满（{MAX_SESSIONS}/{MAX_SESSIONS}），请稍后重试".
+func SeatBusyMessage() string {
+	n := strconv.Itoa(MaxSessions)
+	return "CodeArts 账号并发已满（" + n + "/" + n + "），请稍后重试"
+}
+
+// PoolBusyError builds legacy errors.PoolBusy: 429 pool_busy rate_limit_error
+// with Retry-After rounded UP and never below one
+// (`max(1, int(-(-retry_after // 1)))`). Like every adapter-layer error it
+// carries no Decision: the route neither retries it nor cools a provider on
+// it, and presents it as 502 pool_busy upstream_error.
+func PoolBusyError(message string, retryAfter float64) *UpstreamError {
+	wait := int(math.Ceil(retryAfter))
+	if wait < 1 {
+		wait = 1
+	}
+	return &UpstreamError{
+		Status: 429, Code: "pool_busy", Type: "rate_limit_error", Message: message,
+		Headers: map[string]string{"Retry-After": strconv.Itoa(wait)},
+	}
+}
 
 // CreditExhaustedMarkers are the message fragments that mean the account has
 // no credits left (lower-cased substring match). The vendor reports a spent

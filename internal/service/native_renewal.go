@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/xincen0725/token-freedom/internal/adapters/codearts"
 	"github.com/xincen0725/token-freedom/internal/adapters/grok"
@@ -24,6 +25,11 @@ type nativeRenewalPools struct {
 	vibe    map[string]*vibeLive
 	codeart map[string]*codeartsLive
 	grok    map[string]*grokLive
+	// codeartSeats is the per-account concurrency table for the bundle
+	// (state-file-less) codearts sender: the legacy client owns one _seats
+	// table whether or not a state file exists, so the bundle path shares a
+	// per-provider table too. Pool seats live on the PoolDispatcher.
+	codeartSeats map[string]*codearts.Seats
 }
 
 type vibeLive struct {
@@ -70,7 +76,34 @@ var (
 	// dispatcher built afterwards; nil sleeps the real interval. Tests inject
 	// a recorder so pacing costs no wall time.
 	GrokPoolWait func(seconds float64)
+	// CodeartsSeatWait overrides the per-account concurrency seat wait on
+	// every codearts sender built afterwards (both the state-file pool and
+	// the bundle sender); zero keeps SeatWaitSeconds. Tests shrink it so a
+	// saturated account answers PoolBusy without waiting five real seconds.
+	CodeartsSeatWait time.Duration
 )
+
+// codeartsSeatWait is the seat wait a newly built codearts sender gets.
+func codeartsSeatWait() time.Duration {
+	if CodeartsSeatWait > 0 {
+		return CodeartsSeatWait
+	}
+	return time.Duration(codearts.SeatWaitSeconds * float64(time.Second))
+}
+
+// codeartsBundleSeats returns the shared seat table for one provider's
+// bundle credential, creating it once.
+func (r *Registry) codeartsBundleSeats(providerID string) *codearts.Seats {
+	pools := r.renewalPools()
+	pools.mu.Lock()
+	defer pools.mu.Unlock()
+	seats, ok := pools.codeartSeats[providerID]
+	if !ok {
+		seats = codearts.NewSeats()
+		pools.codeartSeats[providerID] = seats
+	}
+	return seats
+}
 
 // grokExchangerFunc adapts a closure to grok.TokenExchanger.
 type grokExchangerFunc func(form map[string]string) (*grok.ExchangeResult, error)
@@ -84,7 +117,7 @@ func (r *Registry) renewalPools() *nativeRenewalPools {
 	defer nativePoolsMu.Unlock()
 	pools := nativePools[r]
 	if pools == nil {
-		pools = &nativeRenewalPools{vibe: map[string]*vibeLive{}, codeart: map[string]*codeartsLive{}, grok: map[string]*grokLive{}}
+		pools = &nativeRenewalPools{vibe: map[string]*vibeLive{}, codeart: map[string]*codeartsLive{}, grok: map[string]*grokLive{}, codeartSeats: map[string]*codearts.Seats{}}
 		nativePools[r] = pools
 	}
 	return pools
@@ -167,6 +200,18 @@ func (r *Registry) vibeLive(provider *providers.ProviderConfig) *vibeLive {
 	return live
 }
 
+// CodeartsDispatcherForTest exposes the pool dispatcher (or nil) for
+// external-package tests; production callers go through codeartsDispatcher.
+func (r *Registry) CodeartsDispatcherForTest(provider *providers.ProviderConfig) *codearts.PoolDispatcher {
+	return r.codeartsDispatcher(provider)
+}
+
+// CodeartsBundleSeatsForTest exposes the bundle seat table for
+// external-package tests.
+func (r *Registry) CodeartsBundleSeatsForTest(providerID string) *codearts.Seats {
+	return r.codeartsBundleSeats(providerID)
+}
+
 // codeartsDispatcher returns the gateway-live pool dispatcher for a codearts
 // provider, or nil when no owned state file exists at all (the
 // TF_CODEARTS_BUNDLE smoke credential is then a single-shot sender with no
@@ -221,6 +266,7 @@ func (r *Registry) codeartsLive(provider *providers.ProviderConfig) *codeartsLiv
 	dispatcher.Platform = platform
 	dispatcher.Realm = provider.Realm
 	dispatcher.Quota = quota
+	dispatcher.SeatWait = codeartsSeatWait()
 	dispatcher.Persist = func(account *codearts.Account) {
 		_ = codearts.PersistAccount(path, account)
 	}

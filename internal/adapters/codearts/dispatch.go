@@ -73,6 +73,13 @@ type PoolDispatcher struct {
 	// Persist writes one account row to the owned state file (the gateway
 	// binds codearts.PersistAccount). Nil keeps parking in memory only.
 	Persist func(*Account)
+	// Seats is the shared per-account concurrency table (legacy
+	// self._seats). Nil builds a dispatcher-local one on first use; every
+	// turn view shares it, so two turns on the same account share its
+	// MaxSessions budget while a sibling account keeps its own.
+	Seats *Seats
+	// SeatWait bounds the wait for a free seat; zero uses SeatWaitSeconds.
+	SeatWait time.Duration
 
 	mu sync.Mutex
 }
@@ -86,7 +93,7 @@ func NewPoolDispatcher(pool *Pool, renewer *Renewer) *PoolDispatcher {
 		renewer = &Renewer{}
 	}
 	pool.Snapshot = renewer.Snapshot
-	return &PoolDispatcher{pool: pool, renewer: renewer, Platform: "codearts", Realm: "intl"}
+	return &PoolDispatcher{pool: pool, renewer: renewer, Platform: "codearts", Realm: "intl", Seats: NewSeats()}
 }
 
 func (d *PoolDispatcher) wall() float64 {
@@ -291,6 +298,17 @@ func (d *PoolDispatcher) Stream(request contracts.CanonicalRequest, emit func(co
 	return d.poolCreditExhausted(excludedSet)
 }
 
+// seats returns the dispatcher's concurrency table, building one on first
+// use for dispatchers assembled as literals.
+func (d *PoolDispatcher) seats() *Seats {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.Seats == nil {
+		d.Seats = NewSeats()
+	}
+	return d.Seats
+}
+
 // client is the per-seat view a turn sends through: the existing single-shot
 // path with the picked live account as its target. A served turn clears the
 // credit ladder through the dispatcher (persisted).
@@ -307,5 +325,6 @@ func (d *PoolDispatcher) client(account *Account) *Client {
 		BaseURL: d.BaseURL, Transport: transport,
 		Renewer: d.renewer, Live: account,
 		OnServed: func(target *Account) { d.ClearCreditStreak(target) },
+		Seats:    d.seats(), SeatWait: d.SeatWait,
 	}
 }

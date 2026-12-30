@@ -5,6 +5,7 @@
 package codearts
 
 import (
+	"sync"
 	"time"
 )
 
@@ -169,8 +170,34 @@ func (s *Seat) Release() {
 	}
 }
 
-// Seats keeps one budget per account id.
+// Acquire waits up to wait for one seat; false means the whole wait passed
+// with the budget still spent. It is the blocking counterpart of Take and the
+// Go form of legacy `await asyncio.wait_for(seat.acquire(), timeout=WAIT)`:
+// the seat is refunded exactly when acquired is true, so the caller's
+// `defer if acquired { seat.Release() }` is the legacy finally block.
+func (s *Seat) Acquire(wait time.Duration) (acquired bool) {
+	select {
+	case <-s.available:
+		return true
+	default:
+	}
+	if wait <= 0 {
+		return false
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-s.available:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// Seats keeps one budget per account id. Production turns call For from
+// concurrent goroutines, so the table carries its own mutex.
 type Seats struct {
+	mu      sync.Mutex
 	budgets map[string]*Seat
 }
 
@@ -181,6 +208,8 @@ func NewSeats() *Seats {
 
 // For returns (creating on first use) the seat for one account.
 func (s *Seats) For(accountID string) *Seat {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	seat, ok := s.budgets[accountID]
 	if !ok {
 		seat = NewSeat()
