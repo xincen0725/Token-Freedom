@@ -13,6 +13,9 @@ import (
 type Pool struct {
 	mu    sync.Mutex
 	specs map[string]EgressSpec
+	// order keeps registration order (legacy dict insertion order): All
+	// and the first-slot fallback must be stable across restarts.
+	order []string
 	// last-known-good stamps, keyed by exit content (proxy, local_address)
 	// rather than spec identity, so inline exits survive rotation.
 	ready map[[2]string]float64
@@ -20,7 +23,7 @@ type Pool struct {
 
 // NewPool builds an empty pool (legacy took an iterable of specs).
 func NewPool() *Pool {
-	return &Pool{specs: map[string]EgressSpec{}, ready: map[[2]string]float64{}}
+	return &Pool{specs: map[string]EgressSpec{}, order: []string{}, ready: map[[2]string]float64{}}
 }
 
 // AddSpec registers one slot; duplicate ids are an error.
@@ -31,6 +34,7 @@ func (p *Pool) AddSpec(spec EgressSpec) error {
 		return egressErrf("duplicate egress id: %q", spec.ID)
 	}
 	p.specs[spec.ID] = spec
+	p.order = append(p.order, spec.ID)
 	return nil
 }
 
@@ -59,6 +63,9 @@ func (p *Pool) Upsert(spec EgressSpec) (EgressSpec, error) {
 		return EgressSpec{}, egressErrf(
 			"出口槽 %q 来自 config.toml，不能在控制台改；请改配置文件，或另建一个槽", spec.ID)
 	}
+	if _, exists := p.specs[spec.ID]; !exists {
+		p.order = append(p.order, spec.ID)
+	}
 	p.specs[spec.ID] = spec
 	return spec, nil
 }
@@ -82,16 +89,26 @@ func (p *Pool) Remove(egressID string) (bool, error) {
 			delete(p.specs, childID)
 		}
 	}
+	kept := p.order[:0]
+	for _, id := range p.order {
+		if _, ok := p.specs[id]; ok {
+			kept = append(kept, id)
+		}
+	}
+	p.order = kept
 	return true, nil
 }
 
-// All lists registered slots.
+// All lists registered slots in registration order (legacy dict insertion
+// order).
 func (p *Pool) All() []EgressSpec {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	out := make([]EgressSpec, 0, len(p.specs))
-	for _, spec := range p.specs {
-		out = append(out, spec)
+	out := make([]EgressSpec, 0, len(p.order))
+	for _, id := range p.order {
+		if spec, ok := p.specs[id]; ok {
+			out = append(out, spec)
+		}
 	}
 	return out
 }

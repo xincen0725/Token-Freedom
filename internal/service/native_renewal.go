@@ -10,6 +10,7 @@ import (
 	"github.com/xincen0725/token-freedom/internal/adapters/codearts"
 	"github.com/xincen0725/token-freedom/internal/adapters/grok"
 	"github.com/xincen0725/token-freedom/internal/adapters/vibe"
+	"github.com/xincen0725/token-freedom/internal/core/egress"
 	"github.com/xincen0725/token-freedom/internal/core/guards"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
 )
@@ -58,6 +59,23 @@ type grokLive struct {
 	quota      *guards.QuotaState
 }
 
+// GrokEgress is the process-wide exit pool every grok client resolves its
+// accounts' exits through (legacy app.py's single EgressPool: config
+// [[egress]] tables first, then the runtime slots of egress_slots.json).
+// main builds it once from the providers file and the state dir; nil means
+// no pool is wired and an account leaves through its inline proxy only.
+var GrokEgress *egress.Pool
+
+// attachGrokExits fills the provider-level exit declaration and the process
+// exit pool on a grok client (chat or renewal).
+func attachGrokExits(client *grok.Client, provider *providers.ProviderConfig) {
+	if provider != nil {
+		client.ProviderProxy = provider.Proxy
+		client.ProviderEgressID = provider.EgressID
+	}
+	client.Egress = GrokEgress
+}
+
 var (
 	nativePoolsMu sync.Mutex
 	nativePools   = map[*Registry]*nativeRenewalPools{}
@@ -70,7 +88,8 @@ var (
 	CodeartsRenewTransport = map[string]codearts.Transport{}
 	// GrokRenewExchanger overrides the production OAuth refresh exchange for
 	// one provider id (tests and an in-process issuer). Nil keeps real HTTP
-	// to OIDCTokenURL through the account's own exit.
+	// to OIDCTokenURL through the account's exit (_exit_for: own proxy, a
+	// sibling's, then the provider's inline/slot/first-live-slot).
 	GrokRenewExchanger = map[string]grok.TokenExchanger{}
 	// GrokPoolWait replaces the per-account RPM gate sleeper on every grok
 	// dispatcher built afterwards; nil sleeps the real interval. Tests inject
@@ -342,6 +361,9 @@ func (r *Registry) grokLive(provider *providers.ProviderConfig) *grokLive {
 	dispatcher := grok.NewPoolDispatcher(pool)
 	dispatcher.Policy = grok.PoolPolicy{Platform: provider.Platform, Realm: provider.Realm, MaxRPM: provider.MaxRPM}
 	dispatcher.Quota = quota
+	dispatcher.ProviderProxy = provider.Proxy
+	dispatcher.ProviderEgressID = provider.EgressID
+	dispatcher.Egress = GrokEgress
 	if GrokPoolWait != nil {
 		dispatcher.Wait = GrokPoolWait
 	}
@@ -352,8 +374,9 @@ func (r *Registry) grokLive(provider *providers.ProviderConfig) *grokLive {
 		// (legacy _exit_for: the account's proxy, else a sibling's, else the
 		// provider's).
 		dispatcher.ExchangerFor = func(account *grok.Account) grok.TokenExchanger {
+			exit := dispatcher.ExitFor(account)
 			return grokExchangerFunc(func(form map[string]string) (*grok.ExchangeResult, error) {
-				return (&grok.HTTPExchanger{Proxy: account.Snapshot().Proxy}).Exchange(form)
+				return (&grok.HTTPExchanger{Proxy: exit.Proxy}).Exchange(form)
 			})
 		}
 	}

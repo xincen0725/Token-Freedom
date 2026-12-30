@@ -3,6 +3,19 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-31 —— P8 第五十五片：grok 每账号出口与出口池继承
+
+- grok 直连请求现在从账号自己的出口（`proxy`）发出；账号未声明出口时按旧版
+  `_exit_for` 规则继承同池兄弟账号的出口，单账号池再回退到 provider 级
+  `proxy` / `egress_id` 槽位；槽位名失效或停用时退到第一个启用的槽位，不再
+  静默走直连。续期（OAuth token 端点）与聊天回合使用同一套出口选择。
+- 网关启动时读取 `config.toml` 的 `[[egress]]` 出口槽表（`id`/`proxy`/
+  `local_address`/`label`/`enabled`/`subscription`），再合并状态目录下
+  `egress_slots.json` 的运行时槽位；出口池按注册顺序稳定解析。
+- 出口声明支持内联代理、槽位 id 与本地源地址；环境变量 `HTTP_PROXY`/
+  `HTTPS_PROXY` 不再被 grok 请求采用（仅账号/槽位声明的出口生效）。
+- 43 包全绿、三包 `-race` 绿、新增 15 项测试。
+
 ## 2026-12-31 —— P8 第五十四片：Anthropic `/v1/messages` 第二出口
 
 - 网关新增 `POST /v1/messages`（Anthropic Messages 协议）：直连引擎支持流式

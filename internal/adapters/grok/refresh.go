@@ -18,7 +18,6 @@ import (
 // Refresh wire constants from the legacy adapter.
 const (
 	OIDCIssuer          = "https://auth.x.ai"
-	OIDCTokenURL        = OIDCIssuer + "/oauth2/token"
 	ClientID            = "b1a00492-073a-47ea-816f-4c329264a828"
 	RefreshCooldownSecs = 120.0
 	// EarlyInvalidationSecs is the client's early-death margin: a token
@@ -26,6 +25,10 @@ const (
 	// (legacy EARLY_INVALIDATION_SECS = 300).
 	EarlyInvalidationSecs = 300.0
 )
+
+// OIDCTokenURL is the token endpoint. A variable only so tests can point the
+// production HTTPExchanger at a local server.
+var OIDCTokenURL = OIDCIssuer + "/oauth2/token"
 
 // monoOrigin anchors the process-monotonic clock used by the refresh
 // cool-off when no Now hook is injected.

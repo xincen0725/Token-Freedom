@@ -7,6 +7,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"net"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"github.com/xincen0725/token-freedom/internal/adapters/zcode"
 	"github.com/xincen0725/token-freedom/internal/core/classify"
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
+	"github.com/xincen0725/token-freedom/internal/core/egress"
 )
 
 // Wire constants from the legacy adapter.
@@ -139,13 +143,37 @@ type Response struct {
 }
 
 // HTTPTransport is the production round trip, reusing the shared read
-// cap via the zcode transport.
+// cap via the zcode transport. Proxy is the exit the request leaves
+// through: empty dials direct and ignores HTTP_PROXY/HTTPS_PROXY from the
+// environment (legacy httpx trust_env=False), a proxy URL routes the
+// round trip through that exit.
 type HTTPTransport struct {
-	Timeout time.Duration
+	Timeout      time.Duration
+	Proxy        string
+	LocalAddress string
+}
+
+// Client returns the http.Client for this exit: no proxy when Proxy is
+// empty (environment variables are never consulted), else the parsed proxy.
+// LocalAddress, when set, is the source IP the connection leaves from.
+func (t *HTTPTransport) Client() *http.Client {
+	tr := &http.Transport{}
+	if strings.TrimSpace(t.LocalAddress) != "" {
+		if ip := net.ParseIP(strings.TrimSpace(t.LocalAddress)); ip != nil {
+			dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: ip}}
+			tr.DialContext = dialer.DialContext
+		}
+	}
+	if proxy := strings.TrimSpace(t.Proxy); proxy != "" {
+		if parsed, err := url.Parse(proxy); err == nil {
+			tr.Proxy = http.ProxyURL(parsed)
+		}
+	}
+	return &http.Client{Timeout: t.Timeout, Transport: tr}
 }
 
 func (t *HTTPTransport) Do(method, url string, headers map[string]string, body []byte) (*Response, error) {
-	inner := &zcode.HTTPTransport{Timeout: t.Timeout}
+	inner := &zcode.HTTPTransport{Timeout: t.Timeout, Client: t.Client()}
 	reply, err := inner.Do(method, url, headers, body)
 	if err != nil {
 		return nil, err
@@ -172,6 +200,16 @@ type Client struct {
 	// Live, when non-nil, is the account shared across turns (the gateway
 	// mutates it in place on renewal); Account is then ignored.
 	Live *Account
+	// Egress is the process-wide exit pool (legacy self.egress). nil means no
+	// pool wired: an account then leaves through its inline proxy only.
+	Egress *egress.Pool
+	// ProviderProxy / ProviderEgressID are the provider-level exit
+	// declaration consulted last by _exit_for.
+	ProviderProxy    string
+	ProviderEgressID string
+	// Siblings, when non-nil, lists the pool rows new accounts inherit an
+	// exit from (the dispatcher's live rows). nil falls back to Pool.Accounts.
+	Siblings func() []Account
 }
 
 func (c *Client) nowMono() float64 {
@@ -252,7 +290,11 @@ func (c *Client) Stream(request contracts.CanonicalRequest, emit func(contracts.
 	}
 	transport := c.Transport
 	if transport == nil {
-		transport = &HTTPTransport{Timeout: 0}
+		// No injected transport: the production round trip leaves through
+		// this account's exit, resolved by the same rules a renewal uses
+		// (legacy self._client(account): proxy=self._exit_for(account)).
+		exit := c.ResolveExit(c.targetAccount().Snapshot())
+		transport = &HTTPTransport{Timeout: 0, Proxy: exit.Proxy, LocalAddress: exit.LocalAddress}
 	}
 	url := BaseURL + "/responses"
 	target := c.targetAccount()

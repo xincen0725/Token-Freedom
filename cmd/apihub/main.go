@@ -10,9 +10,11 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/xincen0725/token-freedom/internal/core/egress"
 	providerscore "github.com/xincen0725/token-freedom/internal/core/providers"
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/httpd"
@@ -110,6 +112,22 @@ func main() {
 		if err != nil {
 			log.Fatalf("load providers %s: %v", providersFile, err)
 		}
+		// The process-wide exit pool: the providers file's [[egress]] tables
+		// first, then the runtime slots under the state dir (legacy app.py:
+		// config slots, then egress_slots.json). A malformed [[egress]] table
+		// stops startup, as legacy ConfigError did.
+		slotsPath := ""
+		if stateDir != "" {
+			slotsPath = filepath.Join(stateDir, "egress_slots.json")
+		}
+		exitPool, warnings, poolErr := egress.BuildPool(providersFile, slotsPath)
+		if poolErr != nil {
+			log.Fatalf("load egress from %s: %v", providersFile, poolErr)
+		}
+		for _, warning := range warnings {
+			log.Printf("egress: %s", warning)
+		}
+		service.GrokEgress = exitPool
 		srv.Registry = service.NewRegistry(providers, srv.Settings, stateDir)
 		srv.Registry.Start()
 		log.Printf("direct mode: %d providers loaded from %s", len(srv.Registry.Clients), providersFile)

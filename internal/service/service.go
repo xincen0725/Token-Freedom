@@ -519,6 +519,7 @@ func (r *Registry) forwardGrok(
 	}
 	// No state file: the bundle/env credential is a single-shot sender.
 	client := grokClientFromConfig(provider)
+	attachGrokExits(client, provider)
 	err = r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
 			return upstreamErr

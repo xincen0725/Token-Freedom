@@ -10,6 +10,7 @@ import (
 
 	"github.com/xincen0725/token-freedom/internal/core/classify"
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
+	"github.com/xincen0725/token-freedom/internal/core/egress"
 	"github.com/xincen0725/token-freedom/internal/core/guards"
 )
 
@@ -59,6 +60,11 @@ type PoolDispatcher struct {
 	// so a test can move time without sleeping. Production leaves them nil.
 	Expired func(account *Account) bool
 	Paused  func(account *Account) bool
+	// Egress and the provider-level declaration are the exit inputs of
+	// _exit_for / _provider_proxy for renewals and chat turns alike.
+	Egress           *egress.Pool
+	ProviderProxy    string
+	ProviderEgressID string
 
 	mu       sync.Mutex
 	accounts []*Account
@@ -346,6 +352,8 @@ func (d *PoolDispatcher) Stream(request contracts.CanonicalRequest, emit func(co
 		view := &Client{
 			Live: account, Transport: d.Transport, Exchange: d.exchangeFor(account),
 			Pool: d.pool, Now: d.NowMono,
+			Egress: d.Egress, ProviderProxy: d.ProviderProxy, ProviderEgressID: d.ProviderEgressID,
+			Siblings: d.exitSiblings,
 		}
 		upstreamErr := view.Stream(request, emit)
 		if upstreamErr == nil {
