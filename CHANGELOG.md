@@ -3,6 +3,23 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-31 —— P8 第五十四片：Anthropic `/v1/messages` 第二出口
+
+- 网关新增 `POST /v1/messages`（Anthropic Messages 协议）：直连引擎支持流式
+  （`message_start` → `content_block_start/delta/stop` → `message_delta` →
+  `message_stop`，含 thinking 块、`tool_use` 块与 `input_json_delta`）与非流式
+  （返回单条 `message` JSON 文档，含 `content` 块、`stop_reason`、`usage`）；
+  passthrough 模式本地校验 Anthropic 请求体后原样转发到旧网关。
+- 凭据读取与旧版对齐：`Authorization: Bearer` 优先，Anthropic SDK 惯用的
+  `x-api-key` / `api-key` 头在无 bearer 时生效（对 `/v1/chat/completions`
+  同样生效）。运行时设置新增 `require_stream` 开关（默认关）：开启后非流式
+  请求被拒为 400 `stream_required`，并在控制台运行时设置端点可读写。
+- 非流式 `/v1/chat/completions` 直连请求现在返回一份 `chat.completion` JSON
+  文档（此前仍按 SSE 回包）；流式行为不变。
+- 错误口径：首帧即错误或非流式遇错一律为真实 HTTP JSON 错误（经事件错误码表
+  呈现），已开始输出后的错误在 Anthropic 流内以 `event: error` 帧收尾。
+- 43 包全绿、六包 `-race` 绿、新增 22 项测试。
+
 ## 2026-12-31 —— P8 第五十三片：codearts 每账号并发席位与并发已满（pool_busy）呈现
 
 - codearts 直连线路为每个账号维护独立的并发席位预算（每账号最多 2 个同时在途

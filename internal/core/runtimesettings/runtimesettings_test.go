@@ -1,6 +1,7 @@
 package runtimesettings
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -151,5 +152,63 @@ func TestPromptModeFromAHandEditedFileFallsBack(t *testing.T) {
 	s := New(path)
 	if prompt, mode := s.Prompt(); prompt != "x" || mode != "passthrough" {
 		t.Fatalf("hand-edited = %q / %q", prompt, mode)
+	}
+}
+
+// TestRequireStreamDefaultsOffRoundTripsAndSaves pins the stream-only knob:
+// off by default, loaded from disk, toggled through UpdateFrom (bool or
+// string spelling), persisted in the saved document, and never clobbered by
+// updates that do not mention it.
+func TestRequireStreamDefaultsOffRoundTripsAndSaves(t *testing.T) {
+	dir := t.TempDir()
+	s := New(filepath.Join(dir, "settings.json"))
+	if s.RequireStream || s.StreamingRequired() {
+		t.Fatal("require_stream must default off")
+	}
+	if view := s.View(); view["require_stream"] != false {
+		t.Fatalf("view require_stream = %v", view["require_stream"])
+	}
+	// UpdateFrom with a JSON-style bool turns it on.
+	s.UpdateFrom(map[string]any{"require_stream": true})
+	if !s.RequireStream || !s.StreamingRequired() || s.View()["require_stream"] != true {
+		t.Fatalf("require_stream not on: %+v view=%v", s, s.View())
+	}
+	// The saved document carries the knob: reload it.
+	raw, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"require_stream": true`)) {
+		t.Fatalf("saved document lacks require_stream: %s", raw)
+	}
+	reloaded := New(filepath.Join(dir, "settings.json"))
+	if !reloaded.StreamingRequired() {
+		t.Fatal("require_stream did not survive reload")
+	}
+	// Other updates leave it alone.
+	mode := "truncate"
+	s.Update(nil, &mode, nil, nil)
+	if !s.StreamingRequired() {
+		t.Fatal("an unrelated Update clobbered require_stream")
+	}
+	// Query-string spelling turns it off again; UpdatePrompt does not touch it.
+	s.UpdateFrom(map[string]any{"require_stream": "false"})
+	if s.StreamingRequired() {
+		t.Fatal("string \"false\" must turn require_stream off")
+	}
+	s.UpdatePrompt(nil, nil, nil, nil, nil, nil)
+	if s.RequireStream {
+		t.Fatal("UpdatePrompt must leave require_stream unchanged")
+	}
+	var nilSettings *Settings
+	if nilSettings.StreamingRequired() {
+		t.Fatal("nil settings never require streaming")
+	}
+	// A hand-edited file that says true is honoured on load.
+	path := filepath.Join(dir, "hand.json")
+	os.WriteFile(path, []byte(`{"require_stream": true, "prompt_mode": "append"}`), 0o644)
+	hand := New(path)
+	if !hand.StreamingRequired() || hand.PromptMode != "append" {
+		t.Fatalf("hand-edited require_stream not loaded: %+v", hand)
 	}
 }

@@ -47,6 +47,9 @@ type Settings struct {
 	// PromptMode is how SystemPrompt applies: passthrough | append | replace.
 	// Passthrough never rewrites client content.
 	PromptMode string
+	// RequireStream refuses non-streaming turns with 400 stream_required
+	// (legacy runtime setting require_stream, default off).
+	RequireStream bool
 }
 
 // New loads the persisted document, falling back to defaults when the file
@@ -90,6 +93,7 @@ func (s *Settings) load() {
 	} else {
 		s.PromptMode = "passthrough"
 	}
+	s.RequireStream = boolOf(doc["require_stream"])
 }
 
 // Save writes the whole document through one file: the console rewrites it
@@ -103,6 +107,7 @@ func (s *Settings) Save() error {
 		"tools_name_case":                  s.ToolsNameCase,
 		"system_prompt":                    s.SystemPrompt,
 		"prompt_mode":                      s.PromptMode,
+		"require_stream":                   s.RequireStream,
 	}
 	s.mu.RUnlock()
 	raw, err := json.MarshalIndent(payload, "", " ")
@@ -126,6 +131,7 @@ func (s *Settings) View() map[string]any {
 		"tools_name_case":                  s.ToolsNameCase,
 		"system_prompt":                    s.SystemPrompt,
 		"prompt_mode":                      s.PromptMode,
+		"require_stream":                   s.RequireStream,
 	}
 }
 
@@ -156,6 +162,10 @@ func (s *Settings) Update(enabled *bool, mode *string, percent *int, caseName *s
 // outside the three known values is refused quietly, not stored (legacy
 // update() does the same).
 func (s *Settings) UpdatePrompt(enabled *bool, mode *string, percent *int, caseName *string, prompt *string, promptMode *string) map[string]any {
+	return s.updateAll(enabled, mode, percent, caseName, prompt, promptMode, nil)
+}
+
+func (s *Settings) updateAll(enabled *bool, mode *string, percent *int, caseName *string, prompt *string, promptMode *string, requireStream *bool) map[string]any {
 	s.mu.Lock()
 	if enabled != nil {
 		s.CompressEnabled = *enabled
@@ -180,9 +190,22 @@ func (s *Settings) UpdatePrompt(enabled *bool, mode *string, percent *int, caseN
 			s.PromptMode = lowered
 		}
 	}
+	if requireStream != nil {
+		s.RequireStream = *requireStream
+	}
 	s.mu.Unlock()
 	_ = s.Save()
 	return s.View()
+}
+
+// StreamingRequired reports whether the stream-only guard is switched on.
+func (s *Settings) StreamingRequired() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.RequireStream
 }
 
 // Prompt returns the operator prompt and its mode, copy-safe.
@@ -218,15 +241,26 @@ func (s *Settings) UpdateFrom(patch map[string]any) map[string]any {
 	}
 	var prompt *string
 	var promptMode *string
-	if raw, found := patch["system_prompt"]; found {
-		value := stringOf(raw)
-		prompt = &value
-	}
+	// The operator prompt is only written when the patch carries a prompt
+	// mode (the console's prompt form); a partial patch that merely toggles
+	// require_stream must not blank it.
 	if raw, found := patch["prompt_mode"]; found {
 		value := stringOf(raw)
 		promptMode = &value
+		if rawPrompt, has := patch["system_prompt"]; has {
+			promptValue := stringOf(rawPrompt)
+			prompt = &promptValue
+		}
+	} else if raw, found := patch["system_prompt"]; found {
+		promptValue := stringOf(raw)
+		prompt = &promptValue
 	}
-	return s.UpdatePrompt(enabled, mode, percent, caseName, prompt, promptMode)
+	var requireStream *bool
+	if raw, found := patch["require_stream"]; found {
+		value := boolOf(raw)
+		requireStream = &value
+	}
+	return s.updateAll(enabled, mode, percent, caseName, prompt, promptMode, requireStream)
 }
 
 // SwitchSnapshot is the reduced, copy-safe view the forwarding client

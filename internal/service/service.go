@@ -212,6 +212,34 @@ func (r *Registry) ForwardWithReport(
 	out func(string) error,
 	report *compactionreport.State,
 ) (int, error) {
+	return r.ForwardWithOptions(parsed, model, out, report, ProtocolChat, true)
+}
+
+// SinkProtocol selects which client protocol a forwarded turn is rendered
+// to: the OpenAI chat.completions SSE stream (default) or Anthropic
+// Messages (/v1/messages). Non-streaming callers pass stream=false and get
+// one buffered JSON document through out instead of SSE frames.
+type SinkProtocol int
+
+const (
+	// ProtocolChat is the OpenAI chat.completions wire.
+	ProtocolChat SinkProtocol = iota
+	// ProtocolMessages is the Anthropic Messages wire (/v1/messages).
+	ProtocolMessages
+)
+
+// ForwardWithOptions is ForwardWithReport with the client protocol and the
+// streaming/buffered choice made explicit. stream=false collects the turn
+// and hands one rendered JSON document to out (legacy collect +
+// messages_response / chat_completion_response).
+func (r *Registry) ForwardWithOptions(
+	parsed contracts.CanonicalRequest,
+	model string,
+	out func(string) error,
+	report *compactionreport.State,
+	protocol SinkProtocol,
+	stream bool,
+) (int, error) {
 	provider, client, refusal := r.resolveForForward(model)
 	if refusal != nil {
 		return refusal.Status, refusal
@@ -230,28 +258,28 @@ func (r *Registry) ForwardWithReport(
 	// The old native-only early announcement is gone for the same reason: an
 	// announcement written before the turn started made every pre-stream
 	// error look like a mid-stream one.
+	sink := newRouteSink(model, out, protocol, stream)
 	if provider.Kind == "zcode-native" {
-		return r.forwardZcode(parsed, provider, model, out)
+		return r.forwardZcode(parsed, provider, model, sink)
 	}
 	if provider.Kind == "qoder-native" {
-		return r.forwardQoder(parsed, provider, model, out)
+		return r.forwardQoder(parsed, provider, model, sink)
 	}
 	if provider.Kind == "vibe-native" {
-		return r.forwardVibe(parsed, provider, model, out)
+		return r.forwardVibe(parsed, provider, model, sink)
 	}
 	if provider.Kind == "codearts-native" {
-		return r.forwardCodearts(parsed, provider, model, out)
+		return r.forwardCodearts(parsed, provider, model, sink)
 	}
 	if provider.Kind == "grok-native" {
-		return r.forwardGrok(parsed, provider, model, out)
+		return r.forwardGrok(parsed, provider, model, sink)
 	}
 	if provider.Kind == "workbuddy-native" {
-		return r.forwardWorkbuddy(parsed, provider, model, out)
+		return r.forwardWorkbuddy(parsed, provider, model, sink)
 	}
 	if client == nil {
 		return 0, ErrNoRoute
 	}
-	sink := newStreamSink(model, out)
 	// The route-level retry executor (legacy resilient_stream) wraps one
 	// fresh client stream per attempt: transient 5xx/network failures before
 	// the first event are tried once more; when the executor gives up its
@@ -291,9 +319,8 @@ func (r *Registry) forwardZcode(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	out func(string) error,
+	sink *streamSink,
 ) (int, error) {
-	sink := newStreamSink(model, out)
 	client := zcodeClientFromConfig(provider)
 	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
@@ -312,9 +339,8 @@ func (r *Registry) forwardQoder(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	out func(string) error,
+	sink *streamSink,
 ) (int, error) {
-	sink := newStreamSink(model, out)
 	client := qoderClientFromConfig(provider)
 	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
@@ -348,9 +374,8 @@ func (r *Registry) forwardVibe(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	out func(string) error,
+	sink *streamSink,
 ) (int, error) {
-	sink := newStreamSink(model, out)
 	client := vibeClientFromConfig(provider)
 	r.attachVibeRenewal(client, provider)
 	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
@@ -404,9 +429,8 @@ func (r *Registry) forwardCodearts(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	out func(string) error,
+	sink *streamSink,
 ) (int, error) {
-	sink := newStreamSink(model, out)
 	if dispatcher := r.codeartsDispatcher(provider); dispatcher != nil {
 		// File-backed pool: every turn takes the next usable seat; a
 		// credit-exhausted answer parks that account on its doubling ladder
@@ -481,9 +505,8 @@ func (r *Registry) forwardGrok(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	out func(string) error,
+	sink *streamSink,
 ) (int, error) {
-	sink := newStreamSink(model, out)
 	var err error
 	if dispatcher := r.grokDispatcher(provider); dispatcher != nil {
 		// File-backed pool: every turn takes the next usable seat, paces it,
@@ -585,6 +608,24 @@ func joinFrames(frames []string) string {
 
 // ParseChat de-duplicates the shell's canonical parse: json-in, canonical
 // request-out so the two entry paths cannot drift.
+// StreamRequiredMessage is the legacy _require_stream refusal: the operator
+// switched the gateway to stream-only and a non-streaming request arrived.
+const StreamRequiredMessage = "本网关已开启「仅流式」：请把 stream 设为 true 再请求（服务端不缓冲长响应，非流式容易超时）"
+
+// StreamRequired reports that the runtime setting require_stream is on and
+// this request did not ask for streaming: the route answers 400
+// stream_required before any provider is resolved (legacy _require_stream).
+func (r *Registry) StreamRequired(parsed contracts.CanonicalRequest) bool {
+	return r != nil && r.Settings != nil && r.Settings.StreamingRequired() && !parsed.Stream
+}
+
+// ParseMessages maps an Anthropic /v1/messages body onto the canonical
+// request (legacy parse_messages_request), session key from the same headers
+// the chat parser reads.
+func ParseMessages(data map[string]any, headers map[string]string) (contracts.CanonicalRequest, error) {
+	return coreprotocol.ParseMessagesRequest(data, coreprotocol.SessionKeyFromHeaders(headers))
+}
+
 func ParseChat(data map[string]any, headers map[string]string) (contracts.CanonicalRequest, error) {
 	return coreprotocol.ParseChatRequest(data, coreprotocol.SessionKeyFromHeaders(headers))
 }

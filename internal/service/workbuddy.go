@@ -112,10 +112,9 @@ func (r *Registry) forwardWorkbuddy(
 	parsed contracts.CanonicalRequest,
 	provider *providers.ProviderConfig,
 	model string,
-	out func(string) error,
+	sink *streamSink,
 ) (int, error) {
 	pool := poolFor(r, *provider)
-	sink := newStreamSink(model, out)
 	prompt, promptMode := "", "passthrough"
 	if r.Settings != nil {
 		prompt, promptMode = r.Settings.Prompt()

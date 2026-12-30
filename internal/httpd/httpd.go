@@ -18,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xincen0725/token-freedom/internal/core/apikeys"
 	"github.com/xincen0725/token-freedom/internal/core/compactionreport"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
 	"github.com/xincen0725/token-freedom/internal/core/render"
@@ -106,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.Config.LegacyBase != "" || s.Config.ProvidersFile != "" {
 		mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
+		mux.HandleFunc("POST /v1/messages", s.handleMessages)
 	}
 	return s.withRequestID(s.withAccessLog(mux))
 }
@@ -126,13 +126,8 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 // gateway and stream the answer back unchanged. The old gateway remains the
 // only production truth; every byte of the reply is its reply.
 func (s *Server) handleChatCompletionsLegacy(w http.ResponseWriter, r *http.Request) {
-	if len(s.Config.APIKeys) > 0 {
-		if failure := apikeys.Check(
-			r.Header.Get("Authorization"), s.Config.APIKeys, true, isLoopback(r),
-		); failure != nil {
-			writeErr(w, failure.Status, failure.Message, failure.Typ, failure.Code)
-			return
-		}
+	if !s.authorize(w, r) {
+		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxPassThroughBody+1))
 	if err != nil {
@@ -188,13 +183,8 @@ func (s *Server) handleChatCompletionsLegacy(w http.ResponseWriter, r *http.Requ
 // provider registry, rendered token by token with the writer the buffered
 // renderer shares. The legacy gateway is not consulted at all.
 func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Request) {
-	if len(s.Config.APIKeys) > 0 {
-		if failure := apikeys.Check(
-			r.Header.Get("Authorization"), s.Config.APIKeys, true, isLoopback(r),
-		); failure != nil {
-			writeErr(w, failure.Status, failure.Message, failure.Typ, failure.Code)
-			return
-		}
+	if !s.authorize(w, r) {
+		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxPassThroughBody+1))
 	if err != nil {
@@ -220,6 +210,10 @@ func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Requ
 	parsed, err := service.ParseChat(data, headerMap(r.Header))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error(), "invalid_request_error", "invalid_request")
+		return
+	}
+	if s.Registry.StreamRequired(parsed) {
+		writeErr(w, http.StatusBadRequest, service.StreamRequiredMessage, "invalid_request_error", "stream_required")
 		return
 	}
 
@@ -255,11 +249,15 @@ func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if !parsed.Stream {
+		s.serveBuffered(w, parsed, model, report, service.ProtocolChat)
+		return
+	}
 	out := func(frame string) error {
 		start()
 		return writeSSE(w, flusher, frame)
 	}
-	status, upstreamErr := s.Registry.ForwardWithReport(parsed, model, out, report)
+	status, upstreamErr := s.Registry.ForwardWithOptions(parsed, model, out, report, service.ProtocolChat, true)
 	if upstreamErr != nil {
 		var refusal *service.RefusalError
 		if errors.As(upstreamErr, &refusal) {
@@ -375,7 +373,7 @@ func (s *Server) handleRuntimeUpdate(w http.ResponseWriter, r *http.Request) {
 	for _, key := range []string{
 		"context_compress_enabled", "context_compress_mode",
 		"context_compress_trigger_percent", "tools_name_case",
-		"system_prompt", "prompt_mode",
+		"system_prompt", "prompt_mode", "require_stream",
 	} {
 		if value, found := payload[key]; found {
 			merged[key] = value

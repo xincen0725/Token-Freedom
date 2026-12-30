@@ -27,16 +27,45 @@ import (
 // via finish. Once anything has been sent the writer turns an ERROR frame
 // into the SSE error frame followed by [DONE], HTTP status already 200.
 type streamSink struct {
-	writer  *render.ChatStreamWriter
+	writer  streamWriter
 	out     func(string) error
 	model   string
 	sent    bool
 	stopped bool
 	preErr  *classify.APIError
+	// protocol is the client wire the frames are rendered to.
+	protocol SinkProtocol
+	// stream is false for a buffered turn: nothing reaches out until the
+	// turn is over and the rendered JSON document is handed over once.
+	stream bool
+	// events collects every non-error canonical event of a buffered turn.
+	events []contracts.CanonicalEvent
+	// collected is the buffered outcome once finish ran (nil = not yet).
+	collected *render.CollectedResult
+}
+
+// streamWriter is the per-protocol live renderer the sink feeds: the chat
+// writer (OpenAI chat.completions) or the Anthropic Messages writer.
+type streamWriter interface {
+	Feed(event contracts.CanonicalEvent, model string) []string
+	Close(model string) []string
+	Frames() []string
 }
 
 func newStreamSink(model string, out func(string) error) *streamSink {
-	return &streamSink{writer: render.NewChatStreamWriter(model), out: out, model: model}
+	return newRouteSink(model, out, ProtocolChat, true)
+}
+
+// newRouteSink builds the sink for one client protocol, streaming or
+// buffered.
+func newRouteSink(model string, out func(string) error, protocol SinkProtocol, stream bool) *streamSink {
+	var writer streamWriter
+	if protocol == ProtocolMessages {
+		writer = render.NewMessagesStreamWriter(model)
+	} else {
+		writer = render.NewChatStreamWriter(model)
+	}
+	return &streamSink{writer: writer, out: out, model: model, protocol: protocol, stream: stream}
 }
 
 // halted reports that the stream already reached its logical end (an error
@@ -52,7 +81,11 @@ func (s *streamSink) emit(event contracts.CanonicalEvent) error {
 		if event.Error == nil {
 			return nil
 		}
-		if !s.sent {
+		if !s.sent || !s.stream {
+			// Nothing reached the client yet (or the turn is buffered):
+			// legacy collect raises api_error_for_event on an ERROR event,
+			// and the streaming route's _prefetch_first does the same for a
+			// first-frame error. Either way it becomes a real HTTP error.
 			s.preErr = classify.APIErrorForEvent(event.Error.Code, event.Error.Message)
 			s.stopped = true
 			return nil
@@ -62,6 +95,11 @@ func (s *streamSink) emit(event contracts.CanonicalEvent) error {
 		frames := s.writer.Feed(event, s.model)
 		s.stopped = true
 		return s.out(joinFrames(frames))
+	}
+	if !s.stream {
+		// Buffered turn: hold the event; collect happens in finish.
+		s.events = append(s.events, event)
+		return nil
 	}
 	frames := s.writer.Feed(event, s.model)
 	if !s.sent {
@@ -87,6 +125,9 @@ func (s *streamSink) emit(event contracts.CanonicalEvent) error {
 func (s *streamSink) finish(err error) (int, error) {
 	if s.preErr != nil {
 		return s.preErr.Status, s.preErr
+	}
+	if !s.stream {
+		return s.finishBuffered(err)
 	}
 	if err == nil {
 		if s.stopped {
@@ -116,6 +157,47 @@ func (s *streamSink) finish(err error) (int, error) {
 	}
 	frames := s.writer.Feed(event, s.model)
 	if outErr := s.out(joinFrames(frames)); outErr != nil {
+		return 0, outErr
+	}
+	return 0, nil
+}
+
+// finishBuffered ends a non-streaming turn: collect the held events into
+// the canonical result, render the protocol's buffered document and hand it
+// to out exactly once.
+//
+//   - a pre-stream ERROR frame already won (preErr set in emit, answered by
+//     the caller before reaching here);
+//   - err != nil and no usable output yet: the adapter's failure surfaces
+//     with its own status (the route presents it through PresentError);
+//   - err != nil after the stream produced a usable result: legacy collect
+//     raises on the first ERROR event it meets, so a mid-stream error frame
+//     wins over the partial text; a raised adapter error after events were
+//     already emitted has no event to carry it, and the partial document is
+//     returned only when the stream ended cleanly (err == nil).
+//   - err == nil: collect + render + out once.
+func (s *streamSink) finishBuffered(err error) (int, error) {
+	if err != nil {
+		return statusForError(err), err
+	}
+	result, collectErr := render.Collect(s.events)
+	if collectErr != nil {
+		return statusForError(collectErr), collectErr
+	}
+	s.collected = &result
+	var document map[string]any
+	switch s.protocol {
+	case ProtocolMessages:
+		document = render.MessagesResponse(s.model, result)
+	default:
+		document = render.ChatCompletionResponse(s.model, result)
+	}
+	rendered, renderErr := render.MarshalDocument(document)
+	if renderErr != nil {
+		return statusForError(renderErr), renderErr
+	}
+	s.sent = true
+	if outErr := s.out(rendered); outErr != nil {
 		return 0, outErr
 	}
 	return 0, nil

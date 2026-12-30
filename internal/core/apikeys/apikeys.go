@@ -30,6 +30,28 @@ type Failure struct {
 //
 // keys are compared in constant time, one per provided credential; a
 // match against any key passes.
+// Candidate resolves the credential a request presented the way legacy
+// require_api_key reads it: a bearer Authorization header wins; otherwise the
+// Anthropic SDK headers x-api-key / api-key are consulted (Claude SDKs and
+// Claude Code send those instead of Authorization). header looks up one
+// header by name; nil skips the fallback. The result is shaped for Check, so
+// a present fallback token goes through the same constant-time comparison
+// and the same 401 envelopes.
+func Candidate(authorization string, header func(name string) string) string {
+	scheme, token, ok := strings.Cut(strings.TrimSpace(authorization), " ")
+	if ok && strings.EqualFold(scheme, "bearer") && strings.TrimSpace(token) != "" {
+		return authorization
+	}
+	if header != nil {
+		for _, name := range []string{"x-api-key", "api-key"} {
+			if value := strings.TrimSpace(header(name)); value != "" {
+				return "Bearer " + value
+			}
+		}
+	}
+	return authorization
+}
+
 func Check(authorization string, keys []string, require bool, loopback bool) *Failure {
 	if !require {
 		return nil

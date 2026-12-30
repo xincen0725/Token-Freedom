@@ -43,6 +43,24 @@ func marshalJSON(v any) string {
 	return string(out)
 }
 
+// MarshalDocument renders one complete JSON response document compactly and
+// without HTML escaping — the body shape legacy JSONResponse sends for a
+// buffered (non-streaming) turn. Map keys come out sorted; semantically
+// identical to the legacy dict order.
+func MarshalDocument(v any) (string, error) {
+	var buf jsonBuffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	out := buf.Bytes()
+	if n := len(out); n > 0 && out[n-1] == '\n' {
+		out = out[:n-1]
+	}
+	return string(out), nil
+}
+
 type jsonBuffer []byte
 
 func (b *jsonBuffer) Write(p []byte) (int, error) {
@@ -76,173 +94,12 @@ func RenderChatStream(events []contracts.CanonicalEvent, model string) []string 
 // finish_reason vocabulary here is Anthropic's own (end_turn/tool_use/...),
 // not the normalized OpenAI set.
 func RenderMessagesStream(events []contracts.CanonicalEvent, model string) []string {
-	messageID := "msg_" + uuidHex()
-	var frames []string
-	emit := func(v any, event string) { frames = append(frames, sseFrameJSON(v, event)) }
-
-	emit(map[string]any{
-		"type": "message_start",
-		"message": map[string]any{
-			"id":          messageID,
-			"type":        "message",
-			"role":        "assistant",
-			"model":       model,
-			"content":     []any{},
-			"stop_reason": nil,
-			"usage":       map[string]any{"input_tokens": 0, "output_tokens": 0},
-		},
-	}, "message_start")
-
-	nextIndex := 0
-	textIndex := -1
-	thinkIndex := -1
-	thinkClosed := false
-	toolBlocks := map[int]int{}
-	var usage *contracts.Usage
-	finishReason := "end_turn"
-
+	writer := NewMessagesStreamWriter(model)
 	for _, event := range events {
-		switch event.Type {
-		case contracts.EventTypeReasoningDelta:
-			if event.Delta == nil || *event.Delta == "" {
-				continue
-			}
-			if thinkIndex == -1 {
-				thinkIndex = nextIndex
-				nextIndex++
-				emit(map[string]any{
-					"type":          "content_block_start",
-					"index":         thinkIndex,
-					"content_block": map[string]any{"type": "thinking", "thinking": ""},
-				}, "content_block_start")
-			}
-			emit(map[string]any{
-				"type":  "content_block_delta",
-				"index": thinkIndex,
-				"delta": map[string]any{"type": "thinking_delta", "thinking": *event.Delta},
-			}, "content_block_delta")
-		case contracts.EventTypeTextDelta:
-			if event.Delta == nil || *event.Delta == "" {
-				continue
-			}
-			if textIndex == -1 {
-				if thinkIndex != -1 && !thinkClosed {
-					thinkClosed = true
-					emit(map[string]any{"type": "content_block_stop", "index": thinkIndex}, "content_block_stop")
-				}
-				textIndex = nextIndex
-				nextIndex++
-				emit(map[string]any{
-					"type":          "content_block_start",
-					"index":         textIndex,
-					"content_block": map[string]any{"type": "text", "text": ""},
-				}, "content_block_start")
-			}
-			emit(map[string]any{
-				"type":  "content_block_delta",
-				"index": textIndex,
-				"delta": map[string]any{"type": "text_delta", "text": *event.Delta},
-			}, "content_block_delta")
-		case contracts.EventTypeToolCallDelta:
-			if event.ToolCall == nil {
-				continue
-			}
-			delta := event.ToolCall
-			if _, ok := toolBlocks[delta.Index]; !ok {
-				blockIndex := nextIndex
-				nextIndex++
-				toolBlocks[delta.Index] = blockIndex
-				id := "toolu_" + uuidHex()
-				if delta.ID != nil && *delta.ID != "" {
-					id = *delta.ID
-				}
-				name := syntheticCallName(delta.Index)
-				if delta.Name != nil && *delta.Name != "" {
-					name = *delta.Name
-				}
-				emit(map[string]any{
-					"type":  "content_block_start",
-					"index": blockIndex,
-					"content_block": map[string]any{
-						"type":  "tool_use",
-						"id":    id,
-						"name":  name,
-						"input": map[string]any{},
-					},
-				}, "content_block_start")
-			}
-			if delta.ArgumentsDelta != "" {
-				emit(map[string]any{
-					"type":  "content_block_delta",
-					"index": toolBlocks[delta.Index],
-					"delta": map[string]any{"type": "input_json_delta", "partial_json": delta.ArgumentsDelta},
-				}, "content_block_delta")
-			}
-		case contracts.EventTypeUsage:
-			usage = event.Usage
-		case contracts.EventTypeError:
-			if event.Error != nil {
-				emit(map[string]any{
-					"type":  "error",
-					"error": map[string]any{"type": "api_error", "message": event.Error.Message},
-				}, "error")
-				return frames
-			}
-		case contracts.EventTypeDone:
-			if event.FinishReason != "" {
-				finishReason = event.FinishReason
-			} else {
-				finishReason = "end_turn"
-			}
-		}
+		writer.Feed(event, model)
 	}
-
-	if textIndex == -1 && len(toolBlocks) == 0 {
-		if thinkIndex != -1 && !thinkClosed {
-			thinkClosed = true
-			emit(map[string]any{"type": "content_block_stop", "index": thinkIndex}, "content_block_stop")
-		}
-		emit(map[string]any{
-			"type":          "content_block_start",
-			"index":         nextIndex,
-			"content_block": map[string]any{"type": "text", "text": ""},
-		}, "content_block_start")
-		emit(map[string]any{"type": "content_block_stop", "index": nextIndex}, "content_block_stop")
-	} else {
-		if thinkIndex != -1 && !thinkClosed {
-			thinkClosed = true
-			emit(map[string]any{"type": "content_block_stop", "index": thinkIndex}, "content_block_stop")
-		}
-		if textIndex != -1 {
-			emit(map[string]any{"type": "content_block_stop", "index": textIndex}, "content_block_stop")
-		}
-		for _, blockIndex := range sortedToolBlockIndexes(toolBlocks) {
-			emit(map[string]any{"type": "content_block_stop", "index": blockIndex}, "content_block_stop")
-		}
-	}
-
-	stopReason := "end_turn"
-	if len(toolBlocks) > 0 {
-		stopReason = "tool_use"
-	} else {
-		stopReason = finishReason
-	}
-	if stopReason == "tool_use" && len(toolBlocks) == 0 {
-		stopReason = "end_turn"
-	}
-	// Legacy renders `usage or Usage(source="estimated")`: a nil usage event
-	// still reports estimated zeroes with the source marker.
-	fallback := contracts.Usage{Source: "estimated"}
-	if usage != nil {
-		fallback = *usage
-	}
-	emit(map[string]any{
-		"type":  "message_delta",
-		"delta": map[string]any{"stop_reason": stopReason},
-		"usage": messagesUsage(fallback),
-	}, "message_delta")
-	emit(map[string]any{"type": "message_stop"}, "message_stop")
-	return frames
+	writer.Close(model)
+	return writer.Frames()
 }
 
 // RenderResponsesStream emits the OpenAI responses SSE frames for a slice of
