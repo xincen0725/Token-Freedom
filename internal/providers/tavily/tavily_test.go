@@ -158,19 +158,19 @@ func TestResultMappingAndCaps(t *testing.T) {
 		t.Fatalf("results = %d, want 2 (dedupe + drop missing url)", len(result.Results))
 	}
 	first := result.Results[0]
-	if first.Title != "Example" || first.Site != "example.com" || first.Source != "tavily" {
+	if first.Title != "Example" || first.Site == nil || *first.Site != "example.com" || first.Source == nil || *first.Source != "tavily" {
 		t.Fatalf("first = %+v", first)
 	}
-	if first.Content != "字字字字字" || !first.ContentTruncated || first.Snippet != first.Content {
-		t.Fatalf("content cap = %q truncated=%v", first.Content, first.ContentTruncated)
+	if first.Content == nil || *first.Content != "字字字字字" || !first.ContentTruncated || first.Snippet != first.Content {
+		t.Fatalf("content cap = %v truncated=%v", first.Content, first.ContentTruncated)
 	}
-	if first.PublishedDate != "2026-12-14" || first.Favicon != "https://www.example.com/fav.ico" {
+	if first.PublishedDate == nil || *first.PublishedDate != "2026-12-14" || first.Favicon == nil || *first.Favicon != "https://www.example.com/fav.ico" {
 		t.Fatalf("metadata = %+v", first)
 	}
-	if second := result.Results[1]; second.Title != "https://other.com/b" || second.Site != "other.com" {
+	if second := result.Results[1]; second.Title != "https://other.com/b" || second.Site == nil || *second.Site != "other.com" {
 		t.Fatalf("second = %+v", second)
 	}
-	if result.Object != search.ObjectSearch || result.Query != "最新" {
+	if result.Object != search.ObjectSearch || result.Query == nil || *result.Query != "最新" {
 		t.Fatalf("envelope = %+v", result)
 	}
 }

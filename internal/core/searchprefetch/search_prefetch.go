@@ -209,8 +209,14 @@ func BuildBlock(query string, results []search.ResultItem) string {
 			title = "(无标题)"
 		}
 		url := strings.TrimSpace(hit.URL)
-		content := trimText(hit.Content, MaxCharsPerHit)
-		stamp := strings.TrimSpace(hit.PublishedDate)
+		content := ""
+		if hit.Content != nil {
+			content = trimText(*hit.Content, MaxCharsPerHit)
+		}
+		stamp := ""
+		if hit.PublishedDate != nil {
+			stamp = strings.TrimSpace(*hit.PublishedDate)
+		}
 		line := fmt.Sprintf("[%d] %s", index+1, title)
 		if stamp != "" {
 			line += "（" + stamp + "）"

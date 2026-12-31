@@ -3,6 +3,27 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-31 —— P8 第七十片：agentic 搜索、SSE 清洗与 /v1/tools 两个工具端点
+
+- 补齐旧版 `core/search.py` 的 SSE 与清洗函数：`find_frame_separator`、
+  `parse_sse_frame`、`sse_frames`（结尾无空行的 done 帧也会产出）、
+  `clean_synthesis`（剥 `<selected-refs>` 标签正文，非字符串返回空串）、
+  `extract_sources`（Markdown 链接在前、裸链接去重、20 条上限与标点清理）。
+  已用旧版 Python 运行输出逐字比对锁定结果。
+- 逐字翻译旧版 `providers/agentic_search.py`：读取启用的未过期账号文件、
+  POST `/agenttool/v1/agentic_search`（stream=true、`biz_via` 按 realm、
+  `search_mode` 环境默认 2、超时默认 120 上限 300）、401/429 换下一个账号
+  （最多 2 个），非重试错误立即停；只收 `event: done` 帧的 `synthesis.content`，
+  清洗后提取来源映射为搜索响应（第一个来源带正文，无来源时合成兜底条目）。
+- 搜索结果 JSON 字段与旧版 Pydantic 模型逐字对齐：可选字段缺省时输出
+  `null`（含 `next_start_index`、`query`、`errors: []`），不再因 `omitempty`
+  省略字段。
+- 契约内两个公开工具端点接通：`POST /v1/tools/agentic_search` 与
+  `POST /v1/tools/tavily_search`（API Key 鉴权、`query` 必填 400、`max_results`
+  上限 20、显式 `api_key` 直传；重试类搜索错误 502 `search_upstream_failed`、
+  非重试类 400 `search_failed`）。
+- 54 包全绿、四包 `-race` 绿、新增 8 项测试。
+
 ## 2026-12-31 —— P8 第六十九片：每日活跃循环、控制台活跃历史与账号测试
 
 - 逐字翻译旧版 `workbuddy_native` 的每日活跃调度与手动方法：

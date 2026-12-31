@@ -28,28 +28,34 @@ func NewError(message string, retryable bool) *Error {
 	return &Error{Message: message, Retryable: retryable}
 }
 
-// ResultItem is one source. Empty optional fields are omitted from JSON.
+// ResultItem is one source. Optional fields are pointers so an absent field
+// serialises as JSON null like legacy `str | None = None` (not omitted).
 type ResultItem struct {
-	Title            string `json:"title"`
-	URL              string `json:"url"`
-	Snippet          string `json:"snippet,omitempty"`
-	Content          string `json:"content,omitempty"`
-	Site             string `json:"site,omitempty"`
-	Favicon          string `json:"favicon,omitempty"`
-	PublishedDate    string `json:"published_date,omitempty"`
-	Source           string `json:"source,omitempty"`
-	ContentTruncated bool   `json:"content_truncated,omitempty"`
+	Title            string  `json:"title"`
+	URL              string  `json:"url"`
+	Snippet          *string `json:"snippet"`
+	Content          *string `json:"content"`
+	Site             *string `json:"site"`
+	Favicon          *string `json:"favicon"`
+	PublishedDate    *string `json:"published_date"`
+	Source           *string `json:"source"`
+	ContentTruncated bool    `json:"content_truncated"`
+	NextStartIndex   *int    `json:"next_start_index"`
 }
 
-// Response is one backend answer.
+// Response is one backend answer (legacy SearchResponse; null vs "" for
+// query/errors preserved via pointers and a non-nil empty slice default).
 type Response struct {
 	Object    string              `json:"object"`
-	Query     string              `json:"query,omitempty"`
+	Query     *string             `json:"query"`
 	Results   []ResultItem        `json:"results"`
 	ElapsedMS int                 `json:"elapsed_ms"`
 	Degraded  bool                `json:"degraded"`
-	Errors    []map[string]string `json:"errors,omitempty"`
+	Errors    []map[string]string `json:"errors"`
 }
+
+// StrPtr returns a pointer to s.
+func StrPtr(s string) *string { return &s }
 
 // NewResponse builds an empty response with the shared object name.
 func NewResponse() Response {

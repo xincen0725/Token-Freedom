@@ -31,7 +31,7 @@ func TestSearchPrefetchReachesUpstreamOnChatRoute(t *testing.T) {
 			t.Errorf("search call = %q %d", query, maxResults)
 		}
 		return search.Response{Results: []search.ResultItem{
-			{Title: "Python 新版本", URL: "https://example.test/py", Content: "发布说明"},
+			{Title: "Python 新版本", URL: "https://example.test/py", Content: search.StrPtr("发布说明")},
 		}}, nil
 	}
 	settings.UpdateFrom(map[string]any{"search_prefetch_enabled": true})

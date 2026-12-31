@@ -825,35 +825,51 @@ func SearchWith(query string, opts Options, doer Doer) (search.Response, error) 
 		if title == "" {
 			title = rawURL
 		}
-		var contentText string
+		var contentText *string
 		truncated := false
 		if rawContent, ok := row["content"].(string); ok && strings.TrimSpace(rawContent) != "" {
-			contentText, truncated = search.CapContent(rawContent, maxChars)
+			text, wasTruncated := search.CapContent(rawContent, maxChars)
+			contentText = &text
+			truncated = wasTruncated
 		}
 		published := ""
 		if value, ok := row["published_date"]; ok && pyTruthy(value) {
 			published = strings.TrimSpace(pyStr(value))
 		}
+		var publishedPtr *string
+		if published != "" {
+			publishedPtr = &published
+		}
 		favicon := ""
 		if value, ok := row["favicon"]; ok && pyTruthy(value) {
 			favicon = strings.TrimSpace(pyStr(value))
+		}
+		var faviconPtr *string
+		if favicon != "" {
+			faviconPtr = &favicon
+		}
+		var sitePtr *string
+		if site != "" {
+			sitePtr = &site
 		}
 		results = append(results, search.ResultItem{
 			Title:            headRunes(title, search.MaxTitleChars),
 			URL:              rawURL,
 			Snippet:          contentText,
 			Content:          contentText,
-			Site:             site,
-			Favicon:          favicon,
-			PublishedDate:    published,
-			Source:           "tavily",
+			Site:             sitePtr,
+			Favicon:          faviconPtr,
+			PublishedDate:    publishedPtr,
+			Source:           search.StrPtr("tavily"),
 			ContentTruncated: truncated,
 		})
 	}
+	queryCopy := text
 	return search.Response{
 		Object:    search.ObjectSearch,
-		Query:     text,
+		Query:     &queryCopy,
 		Results:   results,
 		ElapsedMS: int(time.Since(started).Seconds() * 1000),
+		Errors:    []map[string]string{},
 	}, nil
 }

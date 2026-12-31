@@ -10,7 +10,11 @@ import (
 )
 
 func hit(title, url, content, published string) search.ResultItem {
-	return search.ResultItem{Title: title, URL: url, Content: content, PublishedDate: published}
+	item := search.ResultItem{Title: title, URL: url, Content: &content}
+	if published != "" {
+		item.PublishedDate = &published
+	}
+	return item
 }
 
 func streamResult(items ...search.ResultItem) search.Response {

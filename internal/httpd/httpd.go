@@ -103,6 +103,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/console/accounts/{provider_id}/test", s.handleAccountTest)
 	mux.HandleFunc("GET /api/console/metrics", s.handleConsoleMetrics)
 	mux.HandleFunc("GET /api/console/requests", s.handleConsoleRequests)
+	mux.HandleFunc("POST /v1/tools/agentic_search", s.handleAgenticSearchTool)
+	mux.HandleFunc("POST /v1/tools/tavily_search", s.handleTavilySearchTool)
 	if s.Console != nil {
 		mux.HandleFunc("GET /console", s.handleConsole)
 	}
