@@ -3,6 +3,22 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-31 —— P8 第六十片：工具循环守卫接线
+
+- 新增工具循环守卫（旧版 `core/loop_guard`）：在最近 `loop_guard_window`
+  个（默认 20）已完成工具回合里，同一「工具 + 参数 + 结果」签名重复达到
+  `loop_guard_repeat`（默认 3）次即判定为循环；参数按 JSON 排序键归一化
+  （键序与空白不影响），失败结果（`Exit Code: 非0`、`Stderr` 非空、Traceback、
+  `Error/ERROR/FATAL/Exception:` 行）不计入，等待/轮询类工具（`wait_agent`、
+  `job_output`、`list_agents`、`sleep`、`poll` 等）豁免，只看最后一条用户消息
+  之后的回合。
+- 命中后只在最后一条工具结果末尾追加一次诊断提示（不删除、不伪造结果、不改
+  历史）；重复达到两倍阈值时追加更坚定的提示。同一请求重复经过不会重复追加。
+- 三个直连出口（`/v1/chat/completions`、`/v1/messages`、`/v1/responses`）在
+  路由解析通过后、转发前统一应用；`loop_guard_repeat=0` 或
+  `loop_guard_window=0` 关闭守卫，未初始化设置或阈值不合法时请求保持原样。
+- 44 包全绿、四包 `-race` 绿、新增 22 项测试。
+
 ## 2026-12-31 —— P8 第五十九片：平台开关门控接线
 
 - 控制台新增 `POST /api/console/platforms/{platform}/enabled`：按平台整体开/

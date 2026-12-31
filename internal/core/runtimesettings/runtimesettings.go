@@ -628,6 +628,19 @@ func (s *Settings) SetPlatformEnabled(platform string, enabled bool) map[string]
 	return s.View()
 }
 
+// LoopGuard returns the repeated-tool-call guard knobs (legacy
+// loop_guard_repeat / loop_guard_window); a zero repeat or window switches the
+// guard off. A nil settings store means the guard is off (legacy
+// runtime_settings is None -> the route leaves the request alone).
+func (s *Settings) LoopGuard() (repeat, window int) {
+	if s == nil {
+		return 0, 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.LoopGuardRepeat, s.LoopGuardWindow
+}
+
 // StreamingRequired reports whether the stream-only guard is switched on.
 func (s *Settings) StreamingRequired() bool {
 	if s == nil {

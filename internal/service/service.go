@@ -263,6 +263,9 @@ func (r *Registry) ForwardWithOptions(
 		reason := r.ResolutionError(model)
 		return reason.Status, reason
 	}
+	// Legacy _resolve_runtime ends with _apply_loop_guard: after routing, before
+	// the body is built. Runs for every protocol and every provider kind.
+	parsed = r.applyLoopGuard(parsed)
 	// Every forwarding path renders through streamSink, never straight to
 	// out: the legacy route holds the response back until the first real
 	// event (_prefetch_first), so a failure that happens before any output
