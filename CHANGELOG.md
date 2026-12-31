@@ -3,6 +3,30 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-31 —— P8 第六十九片：每日活跃循环、控制台活跃历史与账号测试
+
+- 逐字翻译旧版 `workbuddy_native` 的每日活跃调度与手动方法：
+  `_activity_loop`（启动不立即跑，睡到下一个本地 `ACTIVITY_HOUR=1:00`，
+  单次 tick 异常只记录不终止循环）、`_seconds_until`（至少 60 秒）、
+  `_activity_tick`（开关关/平台关跳过，本地小时早于 1 跳过，只跑就绪的国际版
+  账号，按活动日去重，单号异常记入日志不影响其余账号，成功写活动日并记日志）、
+  `_log_activity`（统一记录文本模板，manual/scheduled 触发标记）、
+  `daily_activity(uid="")`（手动按 uid 或昵称找账号，或全部国际版账号；成功
+  写 `活跃 x/y`，不污染定时活动日，历史记 `trigger=manual`）。
+- 控制台补齐两个契约内端点（契约快照本来就登记）：`GET
+  /api/console/accounts/{provider_id}/activity`（`range/account/task/result/limit`
+  过滤，返回 `rows/count/total/provider_id`）与 `POST
+  /api/console/accounts/{provider_id}/test`（`account_id` 必填 400、未知提供方
+  404、sidecar 提供方 400 只读提示；workbuddy 发送 ping 流式测试，模型取请求体
+  或运行时设置 `workbuddy_test_model`，应答附 `provider_cooling`）。
+- 运行时设置 `daily_activity_enabled`、`daily_activity_model`、
+  `workbuddy_test_model` 已有真实消费端；`daily_activity_hour` 与旧版保持一致
+  （旧版 `ACTIVITY_HOUR` 为常量未接该设置），`memory_project_root` 仍为旧版的
+  控制台侧字段（仅控制台存在性检查用）。
+- 每日活跃循环同时接入直连启动入口（`cmd/apihub/main.go` 为每个
+  `workbuddy-native` 调 `StartWorkbuddyActivity`，幂等、退出时取消）。
+- 53 包全绿、相关包 `-race` 绿、新增 8 项测试。
+
 ## 2026-12-31 —— P8 第六十八片：WorkBuddy 国际版网页活跃（ACP 回合 + 活动流程）
 
 - 逐字翻译旧版 `providers/workbuddy_webagent.py`：ACP 通道以流式 HTTP

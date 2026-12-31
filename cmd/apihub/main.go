@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log"
 	"net/http"
@@ -131,6 +132,11 @@ func main() {
 		srv.Registry = service.NewRegistry(providers, srv.Settings, stateDir)
 		srv.Registry.Start()
 		log.Printf("direct mode: %d providers loaded from %s", len(srv.Registry.Clients), providersFile)
+		for _, provider := range srv.Registry.Config {
+			if provider.Kind == "workbuddy-native" {
+				srv.Registry.StartWorkbuddyActivity(context.Background(), provider.ID)
+			}
+		}
 	}
 	addr := ":" + port
 	log.Printf("apihub listening on %s (models_dir=%s settings=%s web=%s legacy=%s backend=%s)",
