@@ -126,7 +126,8 @@ func positiveWait(seconds float64) *float64 {
 
 // ResolutionError is the legacy _resolve_runtime refusal for a model that
 // resolves to no runnable provider: 400 model_not_served, 503
-// provider_disabled when only switched-off providers serve it, 501
+// provider_disabled when only switched-off providers serve it, 400
+// platform_disabled when the serving platform is off in the console, 501
 // not_implemented when no platform is configured at all.
 func (r *Registry) ResolutionError(model string) *RefusalError {
 	r.mu.RLock()
@@ -139,9 +140,19 @@ func (r *Registry) ResolutionError(model string) *RefusalError {
 		}
 	}
 	disabled := []string{}
+	platformOff := []string{}
+	seenPlatform := map[string]bool{}
 	for _, provider := range r.Config {
-		if !provider.Enabled && provider.MatchesModel(model) {
+		if !provider.MatchesModel(model) {
+			continue
+		}
+		if !provider.Enabled {
 			disabled = append(disabled, provider.ID)
+			continue
+		}
+		if !r.PlatformEnabled(provider.Platform) && !seenPlatform[provider.Platform] {
+			seenPlatform[provider.Platform] = true
+			platformOff = append(platformOff, provider.Platform)
 		}
 	}
 	if len(disabled) > 0 {
@@ -150,6 +161,16 @@ func (r *Registry) ResolutionError(model string) *RefusalError {
 			Message: fmt.Sprintf(
 				"model %q is served by a provider that is switched off (%s); enable it in the console or pick another model",
 				model, strings.Join(disabled, ", ")),
+		}
+	}
+	if len(platformOff) > 0 {
+		// Legacy routes.py: a platform the operator switched off in the console
+		// answers 400 platform_disabled naming the switch, not "no provider".
+		return &RefusalError{
+			Status: 400, Code: "platform_disabled", Type: "invalid_request_error",
+			Message: fmt.Sprintf(
+				"平台 %q 已在控制台关闭；如需使用请在 设置 → 平台开关 里重新开启",
+				platformOff[0]),
 		}
 	}
 	return &RefusalError{
@@ -169,7 +190,7 @@ func (r *Registry) Preflight(model string) *RefusalError {
 	r.mu.RLock()
 	served := false
 	for _, provider := range r.Config {
-		if provider.Enabled && provider.MatchesModel(model) {
+		if provider.Enabled && r.PlatformEnabled(provider.Platform) && provider.MatchesModel(model) {
 			served = true
 			break
 		}
@@ -205,7 +226,7 @@ func (r *Registry) resolveForForward(model string) (
 	r.mu.RLock()
 	candidates := make([]providers.ProviderConfig, 0, len(r.Config))
 	for _, provider := range r.Config {
-		if provider.Enabled && provider.MatchesModel(model) {
+		if provider.Enabled && r.PlatformEnabled(provider.Platform) && provider.MatchesModel(model) {
 			candidates = append(candidates, provider)
 		}
 	}

@@ -153,7 +153,7 @@ func (r *Registry) Resolve(model string) (*providers.ProviderConfig, *sidecar.Cl
 	defer r.mu.RUnlock()
 	for index := range r.Config {
 		provider := r.Config[index]
-		if !provider.Enabled || !provider.MatchesModel(model) {
+		if !provider.Enabled || !r.PlatformEnabled(provider.Platform) || !provider.MatchesModel(model) {
 			continue
 		}
 		client, ok := r.Clients[provider.ID]
@@ -163,6 +163,16 @@ func (r *Registry) Resolve(model string) (*providers.ProviderConfig, *sidecar.Cl
 		return &provider, client
 	}
 	return nil, nil
+}
+
+// PlatformEnabled reports whether a provider platform may serve: the runtime
+// deny-list (legacy ProviderRegistry.platform_is_on -> runtime_settings
+// .is_platform_enabled). nil Settings means every platform is on.
+func (r *Registry) PlatformEnabled(platform string) bool {
+	if r == nil || r.Settings == nil {
+		return true
+	}
+	return r.Settings.IsPlatformEnabled(platform)
 }
 
 // ProviderIDs returns every configured provider id in config order (enabled

@@ -98,6 +98,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /debug/echo", s.handleDebugEcho)
 	mux.HandleFunc("POST /api/console/settings/runtime", s.handleRuntimeUpdate)
 	mux.HandleFunc("GET /api/console/settings/runtime", s.handleRuntimeView)
+	mux.HandleFunc("POST /api/console/platforms/{platform}/enabled", s.handlePlatformEnabled)
 	mux.HandleFunc("GET /api/console/metrics", s.handleConsoleMetrics)
 	mux.HandleFunc("GET /api/console/requests", s.handleConsoleRequests)
 	if s.Console != nil {
@@ -399,6 +400,87 @@ func (s *Server) handleRuntimeUpdate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handlePlatformEnabled mirrors POST /api/console/platforms/{platform}/enabled:
+// the operator's whole-platform switch, addressed by platform (not provider id,
+// a platform may own several providers). Off means the platform is gone from
+// the gateway at once: /v1/models drops its rows and resolution answers
+// platform_disabled; on restores both without a restart. The name must exist in
+// the provider config (legacy validates against the deployment contract) so a
+// typo is a 404, not a stored phantom. Go keeps no runtime provider store and
+// no cache, so the legacy provider flip / catalog.invalidate have no
+// counterpart and providers / native_started stay empty.
+func (s *Server) handlePlatformEnabled(w http.ResponseWriter, r *http.Request) {
+	if !isLoopback(r) {
+		writeErr(w, http.StatusForbidden, "console is loopback-only", "permission_error", "forbidden")
+		return
+	}
+	if s.Settings == nil {
+		writeErr(w, http.StatusServiceUnavailable, "运行时设置未初始化", "server_error", "settings_unavailable")
+		return
+	}
+	name := strings.TrimSpace(r.PathValue("platform"))
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, "platform 不能为空", "invalid_request_error", "invalid_request")
+		return
+	}
+	if s.Registry != nil && !s.knownPlatform(name) {
+		writeErr(w, http.StatusNotFound, fmt.Sprintf("未知平台 '%s'", name),
+			"invalid_request_error", "unknown_platform")
+		return
+	}
+	payload := map[string]any{}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&payload)
+	}
+	enabled := true
+	if value, found := payload["enabled"]; found {
+		enabled = pythonTruthy(value)
+	}
+	runtime := s.Settings.SetPlatformEnabled(name, enabled)
+	w.Header().Set("Content-Type", "application/json")
+	writeJSON(w, map[string]any{
+		"ok":             true,
+		"platform":       name,
+		"enabled":        enabled,
+		"runtime":        runtime,
+		"providers":      []string{},
+		"native_started": []string{},
+	})
+}
+
+// knownPlatform reports whether the provider config names the platform at all
+// (legacy ProviderRegistry.is_known_platform over all(), enabled or not).
+func (s *Server) knownPlatform(name string) bool {
+	for _, provider := range s.Registry.Config {
+		if strings.TrimSpace(provider.Platform) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// pythonTruthy mirrors Python bool(value) for the decoded JSON values the
+// console payload carries (legacy payload.get("enabled", True)).
+func pythonTruthy(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return false
+	case bool:
+		return typed
+	case string:
+		return typed != ""
+	case float64:
+		return typed != 0
+	case int:
+		return typed != 0
+	case []any:
+		return len(typed) > 0
+	case map[string]any:
+		return len(typed) > 0
+	}
+	return true
+}
+
 // isLoopback mirrors the legacy console guard.
 func isLoopback(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -453,8 +535,44 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			"model catalog unavailable", "server_error", "model_catalog_failed")
 		return
 	}
+	models = s.visibleModels(models)
 	w.Header().Set("Content-Type", "application/json")
 	writeJSON(w, map[string]any{"object": "list", "data": models})
+}
+
+// visibleModels drops the entries whose platform the operator switched off
+// (legacy catalog._is_on -> platform_enabled): a disabled platform is gone
+// from /v1/models immediately, not after a cache TTL. Entries carrying no
+// platform-qualified owner prefix are always listed.
+func (s *Server) visibleModels(models []any) []any {
+	if s.Settings == nil {
+		return models
+	}
+	out := make([]any, 0, len(models))
+	for _, entry := range models {
+		row, ok := entry.(map[string]any)
+		if !ok {
+			out = append(out, entry)
+			continue
+		}
+		owner := ""
+		for _, key := range []string{"platform", "owned_by"} {
+			if text, ok := row[key].(string); ok && text != "" {
+				owner = text
+				break
+			}
+		}
+		if id, ok := row["id"].(string); owner == "" && ok {
+			if slash := strings.Index(id, "/"); slash > 0 {
+				owner = id[:slash]
+			}
+		}
+		if owner != "" && !s.Settings.IsPlatformEnabled(owner) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 // Debug-only SSE echo, outside the frozen contract; never enters
