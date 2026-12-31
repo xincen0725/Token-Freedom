@@ -46,7 +46,7 @@ func TestPrefetchAppendsResultAndKeepsOriginal(t *testing.T) {
 	registry.PrefetchSearch = func(query string, maxResults int) (search.Response, error) {
 		gotQuery, gotMax = query, maxResults
 		return search.Response{Object: search.ObjectSearch, Results: []search.ResultItem{
-			{Title: "Python 3.14 发布", URL: "https://example.test/news", Content: "新版本内容"},
+			{Title: "Python 3.14 发布", URL: "https://example.test/news", Content: func() *string { s := "新版本内容"; return &s }()},
 		}}, nil
 	}
 	request := prefetchRequest("最新的 Python 版本是多少")
