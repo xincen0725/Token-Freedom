@@ -628,6 +628,23 @@ func (s *Settings) SetPlatformEnabled(platform string, enabled bool) map[string]
 	return s.View()
 }
 
+// AgentRulesPolicy returns the operator's agent-rules switch and platform
+// scope (legacy agent_rules_enabled / agent_rules_platforms); an empty scope
+// means every platform. A nil store reads off.
+func (s *Settings) AgentRulesPolicy() (enabled bool, platforms []string) {
+	if s == nil {
+		return false, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.AgentRulesPlatforms) == 0 {
+		return s.AgentRulesEnabled, nil
+	}
+	platforms = make([]string, len(s.AgentRulesPlatforms))
+	copy(platforms, s.AgentRulesPlatforms)
+	return s.AgentRulesEnabled, platforms
+}
+
 // ImageRetainLimit returns how many recent user turns keep their images
 // (legacy image_retain_rounds, default 2; 0 switches trimming off). A nil
 // store reads 0: legacy _apply_image_history leaves the request alone when

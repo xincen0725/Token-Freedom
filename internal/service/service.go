@@ -264,10 +264,11 @@ func (r *Registry) ForwardWithOptions(
 		reason := r.ResolutionError(model)
 		return reason.Status, reason
 	}
-	// Legacy _resolve_runtime runs _apply_image_history, then injection, then
-	// _apply_loop_guard: after routing, before the body is built. Runs for
-	// every protocol and every provider kind.
+	// Legacy _resolve_runtime runs _apply_image_history, then injection and
+	// agent rules, then _apply_loop_guard: after routing, before the body is
+	// built. Runs for every protocol and every provider kind.
 	parsed = r.applyImageHistory(parsed)
+	parsed = r.applyAgentRules(parsed, provider.Platform)
 	parsed = r.applyLoopGuard(parsed)
 	// Every forwarding path renders through streamSink, never straight to
 	// out: the legacy route holds the response back until the first real
