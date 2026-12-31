@@ -168,11 +168,26 @@ func responsesInput(raw any) ([]contracts.Message, error) {
 				if text != "" {
 					contentPtr = &text
 				}
-				messages = append(messages, contracts.Message{
+				message := contracts.Message{
 					Role:    contracts.Role(role),
 					Content: contentPtr,
 					Images:  images,
-				})
+				}
+				if role == "assistant" {
+					// Legacy: raw_reasoning = item.get("reasoning_content") or
+					// item.get("reasoning"); kept only when it is a non-empty
+					// string. The `or` picks the first truthy value before the
+					// isinstance check, so a non-string truthy spelling does
+					// not fall through to the other key.
+					rawReasoning := v["reasoning_content"]
+					if !pyTruthyResponse(rawReasoning) {
+						rawReasoning = v["reasoning"]
+					}
+					if reasoning, ok := rawReasoning.(string); ok && reasoning != "" {
+						message.ReasoningContent = reasoning
+					}
+				}
+				messages = append(messages, message)
 			default:
 				return nil, fail("unsupported input item: %q", v["type"])
 			}
@@ -181,6 +196,26 @@ func responsesInput(raw any) ([]contracts.Message, error) {
 		}
 	}
 	return messages, nil
+}
+
+// pyTruthyResponse mirrors Python truthiness for decoded JSON values, used
+// where the legacy expression is `a or b` (reasoning_content or reasoning).
+func pyTruthyResponse(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return false
+	case bool:
+		return typed
+	case string:
+		return typed != ""
+	case float64:
+		return typed != 0
+	case []any:
+		return len(typed) > 0
+	case map[string]any:
+		return len(typed) > 0
+	}
+	return true
 }
 
 // responsesTools mirrors legacy _responses_tools (type defaulted to function).

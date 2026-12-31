@@ -242,6 +242,17 @@ func chatMessages(raw any) ([]contracts.Message, error) {
 			Content: contentPtr,
 			Images:  images,
 		}
+		if role == "assistant" {
+			// Clients spell the replayed reasoning either reasoning_content
+			// (DeepSeek/dsh) or reasoning (OpenRouter/GLM); first non-empty
+			// string wins.
+			for _, key := range []string{"reasoning_content", "reasoning"} {
+				if candidate, ok := obj[key].(string); ok && candidate != "" {
+					message.ReasoningContent = candidate
+					break
+				}
+			}
+		}
 		if name, _ := obj["name"].(string); name != "" {
 			message.Name = name
 		}

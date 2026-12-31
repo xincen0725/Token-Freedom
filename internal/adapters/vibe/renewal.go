@@ -66,6 +66,7 @@ type UpstreamFailure struct {
 //
 // The legacy envelope per status:
 //
+//	400 -> InvalidRequest    400 invalid_request invalid_request_error
 //	401 -> Unauthorized      401 invalid_api_key authentication_error
 //	402 -> NoCapacity        503 no_capacity   server_error
 //	403 -> Unauthorized      401 invalid_api_key authentication_error
@@ -115,6 +116,13 @@ func ClassifyError(statusCode int, payload any, headers map[string]string) Upstr
 		Kind: "upstream", StatusCode: 502, Code: "upstream_error", ErrorType: "upstream_error",
 	}
 	switch statusCode {
+	case 400:
+		// Upstream 400 is a persistent parameter error (including 3054
+		// sampling conflicts): a client-request problem, not a retryable 5xx
+		// that switching accounts would fix (vibe 3.2.9 completion.py:289-296).
+		failure.Kind = "invalid_request"
+		failure.StatusCode, failure.Code, failure.ErrorType = 400, "invalid_request", "invalid_request_error"
+		failure.Message = "vibe 400 请求参数无效（采样/字段不被上游接受）：" + detail
 	case 401:
 		failure.Kind = "unauthorized"
 		failure.StatusCode, failure.Code, failure.ErrorType = 401, "invalid_api_key", "authentication_error"

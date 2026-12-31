@@ -74,6 +74,11 @@ type Message struct {
 	ToolCallID string
 	ToolCalls  []ToolCall
 	Images     []ImageRef
+	// ReasoningContent is the reasoning trace an assistant turn produced when
+	// the caller replayed it (legacy Message.reasoning_content). Carried
+	// beside Content and never synthesised when absent, so sidecar routes can
+	// hand interleaved-thinking history back to their upstream.
+	ReasoningContent string
 }
 
 // Text returns the message's text with nil collapsed to "", the same fold

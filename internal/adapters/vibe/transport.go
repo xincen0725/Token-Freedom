@@ -168,7 +168,15 @@ func BuildBody(request contracts.CanonicalRequest, messages []contracts.Message)
 		body["max_tokens"] = request.MaxTokens
 	}
 	if request.TopP != nil {
-		body["top_p"] = *request.TopP
+		// Greedy sampling (temperature=0) must send top_p=1.0, not omit it and
+		// not send the caller's value: Mistral answers 400 code 3054 for
+		// top_p != 1 under greedy, while omitting it lets some models default
+		// below 1 (vibe 3.2.9 completion.py:289-296).
+		if request.Temperature != nil && *request.Temperature == 0 {
+			body["top_p"] = 1.0
+		} else {
+			body["top_p"] = *request.TopP
+		}
 	}
 	if len(request.Stop) > 0 {
 		body["stop"] = request.Stop

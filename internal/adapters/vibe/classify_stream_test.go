@@ -99,9 +99,9 @@ func TestClassifyErrorEnvelopeMatchesLegacy(t *testing.T) {
 			wantMsg: "vibe 500：boom",
 		},
 		{
-			name: "400 is also upstream_error full-width colon", status: 400, payload: map[string]any{"message": "中文消息"},
-			wantKind: "upstream", wantStatus: 502, wantCode: "upstream_error", wantType: "upstream_error",
-			wantMsg: "vibe 400：中文消息",
+			name: "400 is a non-retryable invalid_request", status: 400, payload: map[string]any{"message": "中文消息"},
+			wantKind: "invalid_request", wantStatus: 400, wantCode: "invalid_request", wantType: "invalid_request_error",
+			wantMsg: "vibe 400 请求参数无效（采样/字段不被上游接受）：中文消息",
 		},
 		{
 			name: "non-dict payload is treated as empty body", status: 503, payload: "plain string",

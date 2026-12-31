@@ -103,8 +103,9 @@ func TestOpenAIBodyMapsToolHistory(t *testing.T) {
 	}
 	body := ToOpenAIBody(request, nil)
 	rows := body["messages"].([]map[string]any)
-	calls := rows[1]["tool_calls"].([]map[string]any)
-	if calls[0]["id"] != "call_1" {
+	calls := rows[1]["tool_calls"].([]any)
+	firstCall := calls[0].(map[string]any)
+	if firstCall["id"] != "call_1" {
 		t.Fatalf("tool call id wrong: %+v", calls)
 	}
 	if rows[2]["tool_call_id"] != "call_1" {
