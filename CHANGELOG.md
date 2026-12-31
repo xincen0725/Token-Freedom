@@ -3,6 +3,21 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-31 —— P8 第六十八片：WorkBuddy 国际版网页活跃（ACP 回合 + 活动流程）
+
+- 逐字翻译旧版 `providers/workbuddy_webagent.py`：ACP 通道以流式 HTTP
+  承载（GET 开 SSE 拿 `Acp-Connection-Id`，POST 发 JSON-RPC），`initialize`
+  → `session/load` → 可选 `session/set_model` → `session/prompt`，统计
+  `session/update` 事件与 `agent_message_chunk` 段数；沙箱冷启动 404/连接
+  失败按 8 次、3 秒间隔重试；轮询会话状态，`completed` 结束、`failed/error`
+  带原因结束、其余超时报「会话在 Ns 内没有跑完」。
+- 逐字翻译旧版 `providers/workbuddy_activity.py`：浏览器身份请求头、
+  建会话（`conversationOrigin`/插件、10105 与「上限」识别为 live 会话满额）、
+  读会话沙箱 link/token、查会话状态、`stop`/`delete` 释放会话、`daily_activity`
+  全流程（建会话 → 读沙箱 → 跑一轮 → 成功后仅 stop 保留会话、失败 stop+delete；
+  默认提示 `Hi`、默认免费模型 `deepseek-v4.1-flash`）。
+- 53 包全绿、新增 4 项测试。
+
 ## 2026-12-31 —— P8 第六十七片：搜索后端与自动预检索接线
 
 - 新增 Tavily 搜索后端（旧版 `providers/tavily_search.py`）：密钥文件/环境变量
