@@ -628,6 +628,19 @@ func (s *Settings) SetPlatformEnabled(platform string, enabled bool) map[string]
 	return s.View()
 }
 
+// ImageRetainLimit returns how many recent user turns keep their images
+// (legacy image_retain_rounds, default 2; 0 switches trimming off). A nil
+// store reads 0: legacy _apply_image_history leaves the request alone when
+// runtime_settings is absent.
+func (s *Settings) ImageRetainLimit() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ImageRetainRounds
+}
+
 // CommitGuardLimit returns the commit-guard continuation budget (legacy
 // commit_guard_continuations, default 1; 0 switches the guard off). A nil
 // settings store still reads the legacy default of one re-issue: the legacy
