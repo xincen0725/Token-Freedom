@@ -103,7 +103,7 @@ func (s *Server) handleResponsesDirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !parsed.Stream {
-		s.serveBuffered(w, parsed, model, report, service.ProtocolResponses)
+		s.serveBuffered(w, parsed, model, report, service.ProtocolResponses, s.keyIDFor(r))
 		return
 	}
 
@@ -126,7 +126,7 @@ func (s *Server) handleResponsesDirect(w http.ResponseWriter, r *http.Request) {
 		start()
 		return writeSSE(w, flusher, frame)
 	}
-	_, upstreamErr := s.Registry.ForwardWithOptions(parsed, model, out, report, service.ProtocolResponses, true)
+	_, upstreamErr := s.Registry.ForwardWithOptions(parsed, model, out, report, service.ProtocolResponses, true, s.keyIDFor(r))
 	if upstreamErr != nil {
 		var refusal *service.RefusalError
 		if errors.As(upstreamErr, &refusal) {

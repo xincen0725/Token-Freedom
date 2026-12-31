@@ -45,6 +45,9 @@ type Registry struct {
 	// app.state.retry_policy = RetryPolicy(): two attempts, 2 s cap,
 	// transient 5xx/network only).
 	RetryPolicy retry.Policy
+	// InjectionPath is the operator-injected prompt blocks file (legacy
+	// data/injection.json); empty falls back to StateDir/injection.json.
+	InjectionPath string
 	// RetrySleep is the retry executor's sleeper; nil sleeps the real clock.
 	// Tests inject a recorder to avoid wall-clock waits.
 	RetrySleep func(float64)
@@ -255,6 +258,7 @@ func (r *Registry) ForwardWithOptions(
 	report *compactionreport.State,
 	protocol SinkProtocol,
 	stream bool,
+	keyIDs ...string,
 ) (int, error) {
 	provider, client, refusal := r.resolveForForward(model)
 	if refusal != nil {
@@ -275,8 +279,12 @@ func (r *Registry) ForwardWithOptions(
 	// (memory prompt + operator blocks), agent rules, then _apply_loop_guard:
 	// after routing, before the body is built. Runs for every protocol and
 	// every provider kind.
+	keyID := ""
+	if len(keyIDs) > 0 {
+		keyID = keyIDs[0]
+	}
 	parsed = r.applyImageHistory(parsed)
-	parsed = r.applyMemoryPrompt(parsed, provider.Platform, providerIsExternal(provider))
+	parsed = r.applyOperatorInjection(parsed, provider.Platform, providerIsExternal(provider), keyID)
 	parsed = r.applyAgentRules(parsed, provider.Platform)
 	parsed = r.applyLoopGuard(parsed)
 	// Legacy adapters run tool_output.prepare_history on the body rows after

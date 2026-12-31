@@ -150,7 +150,7 @@ func (s *Server) handleMessagesDirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !parsed.Stream {
-		s.serveBuffered(w, parsed, model, report, service.ProtocolMessages)
+		s.serveBuffered(w, parsed, model, report, service.ProtocolMessages, s.keyIDFor(r))
 		return
 	}
 
@@ -173,7 +173,7 @@ func (s *Server) handleMessagesDirect(w http.ResponseWriter, r *http.Request) {
 		start()
 		return writeSSE(w, flusher, frame)
 	}
-	_, upstreamErr := s.Registry.ForwardWithOptions(parsed, model, out, report, service.ProtocolMessages, true)
+	_, upstreamErr := s.Registry.ForwardWithOptions(parsed, model, out, report, service.ProtocolMessages, true, s.keyIDFor(r))
 	if upstreamErr != nil {
 		var refusal *service.RefusalError
 		if errors.As(upstreamErr, &refusal) {
@@ -203,12 +203,12 @@ func (s *Server) handleMessagesDirect(w http.ResponseWriter, r *http.Request) {
 // messages_response / chat_completion_response). Failures keep the legacy
 // api_error_for_event presentation: status/type from the event-code table,
 // code/message preserved, no adapter Retry-After.
-func (s *Server) serveBuffered(w http.ResponseWriter, parsed contracts.CanonicalRequest, model string, report *compactionreport.State, protocol service.SinkProtocol) {
+func (s *Server) serveBuffered(w http.ResponseWriter, parsed contracts.CanonicalRequest, model string, report *compactionreport.State, protocol service.SinkProtocol, keyIDs ...string) {
 	var document strings.Builder
 	_, err := s.Registry.ForwardWithOptions(parsed, model, func(chunk string) error {
 		document.WriteString(chunk)
 		return nil
-	}, report, protocol, false)
+	}, report, protocol, false, keyIDs...)
 	if err != nil {
 		var refusal *service.RefusalError
 		if errors.As(err, &refusal) {

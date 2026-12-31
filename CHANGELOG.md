@@ -3,6 +3,30 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2026-12-31 —— P8 第七十一片：运营提示块商店与四个控制台注入端点
+
+- 逐字翻译旧版 `core/inject.py` 与 `api/injection_store.py`：四个槽位
+  （`prefix` 客户端提示词之前 / `suffix` 之后 / `before_user` 首条用户消息之前
+  / `after_user` 之后），`Block`（含标题/正文/槽位/启用/平台范围/密钥范围，
+  按平台和 `api_key_id` 判断适用范围，空范围=全部）、`coerce_blocks`（接受
+  列表或 `{"blocks":[...]}`，非法或重复 id 换新 id、槽位非法回退 `prefix`、
+  正文上限 16 KiB、标题上限 120 字、上限 32 块）、五个示例块原文、`merge`
+  （幂等，前缀块在前、后缀块在客户端系统文本之后）、`wrap_first_user`
+  （用 `<system-reminder>` 包住首条用户消息、幂等、不凭空造 user 消息）、
+  `render`/`preview`/`to_payload`；`Store` 持久化到 JSON（version=1，原子
+  写入），提供 `Blocks/ForRequest/Replace/Upsert/Delete/ToDict/Reload`。
+- 请求转发前合并运营块与内置记忆块（一个入口一次性处理 prefix/suffix 与
+  before_user/after_user，幂等；外部线路密钥范围块在没有匹配 key id 时不注入；
+  key id 取当前请求的 `ApiKeyPolicy.scope_id` 规则 `cfg-<sha256前8位>`）。
+- 控制台新增契约内四个端点：`GET /api/console/injection`（blocks/examples/
+  slots/limits/choices）、`POST /api/console/injection/preview`（按当前输入
+  预览合并结果）、`POST /api/console/injection/save`（全量替换保存）、`POST
+  /api/console/injection/delete?block_id=...`（按 id 删除）。
+- 顺手对齐旧版运行时设置更新细节：`context_compress_mode` 非法值保留当前值、
+  `daily_activity_hour` 坏值/≤0 回退 9、`POST /api/console/settings/runtime`
+  查询参数按 FastAPI 声明类型解析（bool/int 非法字符串返回 422）。
+- 55 包全绿、四包 `-race` 绿、新增 6 项测试。
+
 ## 2026-12-31 —— P8 第七十片：agentic 搜索、SSE 清洗与 /v1/tools 两个工具端点
 
 - 补齐旧版 `core/search.py` 的 SSE 与清洗函数：`find_frame_separator`、

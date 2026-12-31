@@ -488,7 +488,10 @@ func (s *Settings) applyPatch(patch map[string]any) map[string]any {
 		s.CompressEnabled = boolOf(raw)
 	}
 	if raw, found := patch["context_compress_mode"]; found {
-		s.CompressMode = asCompressMode(stringOf(raw))
+		lowered := lowerString(stringOf(raw))
+		if lowered == "summary" || lowered == "truncate" {
+			s.CompressMode = lowered
+		}
 	}
 	if raw, found := patch["context_compress_trigger_percent"]; found {
 		if parsed, ok := intOfOK(raw); ok {
@@ -537,12 +540,16 @@ func (s *Settings) applyPatch(patch map[string]any) map[string]any {
 		s.DailyActivityEnabled = boolOf(raw)
 	}
 	if raw, found := patch["daily_activity_hour"]; found {
-		if parsed, ok := intOfOK(raw); ok && parsed > 0 {
-			if parsed > 23 {
-				parsed = 23
-			}
-			s.DailyActivityHour = parsed
+		// legacy update(): max(0, min(23, self._as_int(daily_activity_hour, 9)));
+		// legacy _as_int rejects <= 0 by returning its fallback (9).
+		h, ok := intOfOK(raw)
+		if !ok || h <= 0 {
+			h = 9
 		}
+		if h > 23 {
+			h = 23
+		}
+		s.DailyActivityHour = h
 	}
 	if raw, found := patch["agent_rules_enabled"]; found {
 		s.AgentRulesEnabled = boolOf(raw)
@@ -763,15 +770,7 @@ func (s *Settings) UpdateFrom(patch map[string]any) map[string]any {
 			applied[key] = raw
 		}
 	}
-	// The operator prompt is only written when the patch carries a prompt
-	// mode (the console's prompt form); a partial patch that merely toggles
-	// require_stream must not blank it.
-	if _, hasMode := patch["prompt_mode"]; !hasMode {
-		delete(applied, "prompt_mode")
-		if _, hasPrompt := patch["system_prompt"]; hasPrompt {
-			applied["system_prompt"] = patch["system_prompt"]
-		}
-	}
+
 	return s.applyPatch(applied)
 }
 

@@ -110,11 +110,11 @@ func TestExtendedRuntimeUpdateBoundsAndFilters(t *testing.T) {
 
 	// Bounds: bad image rounds keeps the previous value; guards clamp; 0 is "off".
 	s.UpdateFrom(map[string]any{"image_retain_rounds": float64(120), "commit_guard_continuations": float64(-4), "loop_guard_repeat": float64(0), "loop_guard_window": float64(0), "daily_activity_hour": float64(-2)})
-	if s.ImageRetainRounds != 5 || s.CommitGuardContinuations != 0 || s.LoopGuardRepeat != 0 || s.LoopGuardWindow != 0 || s.DailyActivityHour != 23 {
+	if s.ImageRetainRounds != 5 || s.CommitGuardContinuations != 0 || s.LoopGuardRepeat != 0 || s.LoopGuardWindow != 0 || s.DailyActivityHour != 9 {
 		t.Fatalf("bounds: rounds=%d cont=%d repeat=%d window=%d hour=%d", s.ImageRetainRounds, s.CommitGuardContinuations, s.LoopGuardRepeat, s.LoopGuardWindow, s.DailyActivityHour)
 	}
 	s.UpdateFrom(map[string]any{"image_retain_rounds": float64(0), "commit_guard_continuations": float64(3), "loop_guard_repeat": float64(2), "loop_guard_window": float64(5), "daily_activity_hour": float64(0)})
-	if s.ImageRetainRounds != 0 || s.CommitGuardContinuations != 3 || s.LoopGuardRepeat != 2 || s.LoopGuardWindow != 5 || s.DailyActivityHour != 23 {
+	if s.ImageRetainRounds != 0 || s.CommitGuardContinuations != 3 || s.LoopGuardRepeat != 2 || s.LoopGuardWindow != 5 || s.DailyActivityHour != 9 {
 		t.Fatalf("bounds2: %+v", s.View())
 	}
 	// Bogus enum spellings are refused quietly, keeping the previous value.

@@ -7,7 +7,9 @@
 package apikeys
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"fmt"
 	"strings"
 )
 
@@ -89,4 +91,20 @@ func Check(authorization string, keys []string, require bool, loopback bool) *Fa
 		Typ:     "authentication_error",
 		Code:    "invalid_api_key",
 	}
+}
+
+// ScopeIDFor returns ApiKeyPolicy(key=key).scope_id when key is in keys, else "".
+func ScopeIDFor(candidate string, keys []string) string {
+	for _, key := range keys {
+		if subtle.ConstantTimeCompare([]byte(candidate), []byte(key)) == 1 {
+			return ScopeID(key)
+		}
+	}
+	return ""
+}
+
+// ScopeID is legacy ApiKeyPolicy.scope_id for an id-less config key: cfg-<sha256[:8]>.
+func ScopeID(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return fmt.Sprintf("cfg-%x", sum[:4])
 }

@@ -1,10 +1,13 @@
 package service
 
 import (
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
+	"github.com/xincen0725/token-freedom/internal/core/inject"
 	"github.com/xincen0725/token-freedom/internal/core/memory"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
 )
@@ -119,7 +122,7 @@ func providerIsExternal(provider *providers.ProviderConfig) bool {
 	return true
 }
 
-// applyMemoryPrompt is the memory half of legacy routes._apply_injection: when
+// applyMemoryPrompt is superseded by applyInjection below (kept for callers/tests).
 // memory_prompt_enabled is on, append the selected platform's memory
 // maintenance block to the system prompt (suffix slot, never a second system
 // row), idempotently. The operator-block store (injection.json) and
@@ -179,4 +182,116 @@ func (r *Registry) applyMemoryPrompt(request contracts.CanonicalRequest, platfor
 		return request
 	}
 	return replaceSystem(request, merged)
+}
+
+// applyInjection ports legacy routes._apply_injection verbatim: operator
+// blocks from InjectionStore PLUS built-in memory blocks (when
+// memory_prompt_enabled), merged in one pass via inject.Merge + WrapFirstUser
+// (prefix/suffix on system text, before_user/after_user on the first user
+// message) so operator text and memory blocks compose identically.
+func (r *Registry) applyInjection(request contracts.CanonicalRequest, platform string, external bool, externalPlatforms []string, blocks []inject.Block, keyID string) contracts.CanonicalRequest {
+	all := append([]inject.Block{}, blocks...)
+	if r != nil && r.Settings != nil {
+		enabled, chosen, systemFile := r.Settings.MemoryPromptPolicy()
+		if enabled {
+			for _, block := range memoryBlockValues(true, chosen, systemFile, externalPlatforms, platform, external, time.Now()) {
+				all = append(all, block)
+			}
+		}
+	}
+	if len(all) == 0 {
+		return request
+	}
+	original := systemText(request.Messages)
+	merged := inject.Merge(original, all, platform, keyID)
+	if merged != original {
+		request = replaceSystem(request, merged)
+	}
+	messages, _ := inject.WrapFirstUser(request.Messages, all, platform, keyID)
+	request.Messages = messages
+	return request
+}
+
+func memoryBlockValues(enabled bool, chosen []string, systemMemory string, externalPlatforms []string, currentPlatform string, currentExternal bool, now time.Time) []inject.Block {
+	blocks := []inject.Block{}
+	if externalPlatforms == nil && currentExternal && currentPlatform != "" {
+		externalPlatforms = []string{currentPlatform}
+	}
+	fallback := memory.FallbackPaths(now)
+	for _, platform := range memory.MemoryPlatforms {
+		if len(chosen) > 0 && !containsPlatform(chosen, platform) {
+			continue
+		}
+		paths := memory.MemoryPaths(platform, systemMemory, now)
+		b, err := inject.MakeBlock("builtin-memory:"+platform, "记忆维护", memory.Instructions(paths, fallback, memory.ArchiveChars, 4000), inject.SlotSuffix, true, []string{platform}, nil)
+		if err == nil {
+			blocks = append(blocks, b)
+		}
+	}
+	if len(externalPlatforms) > 0 {
+		wanted := []string{}
+		for _, name := range externalPlatforms {
+			if len(chosen) == 0 || containsPlatform(chosen, name) {
+				wanted = append(wanted, name)
+			}
+		}
+		if len(wanted) > 0 {
+			b, err := inject.MakeBlock("builtin-memory:external", "记忆维护", memory.NeutralInstructions(4000), inject.SlotSuffix, true, wanted, nil)
+			if err == nil {
+				blocks = append(blocks, b)
+			}
+		}
+	}
+	return blocks
+}
+
+// InjectionStoreFactory returns the process-wide InjectionStore for a path
+// (memoised by path so all providers of one server share one file store).
+var (
+	injectionStoresMu sync.Mutex
+	injectionStores   = map[string]*inject.Store{}
+)
+
+// ForInjectionStore returns a cached *inject.Store for path (default when empty:
+// "data/injection.json").
+func ForInjectionStore(path string) *inject.Store {
+	if path == "" {
+		path = "data/injection.json"
+	}
+	injectionStoresMu.Lock()
+	defer injectionStoresMu.Unlock()
+	if store, ok := injectionStores[path]; ok {
+		return store
+	}
+	store := inject.NewStore(path)
+	injectionStores[path] = store
+	return store
+}
+
+// InjectionStoreForTest lets tests attach a prebuilt store path (isolated).
+func (r *Registry) SetInjectionPath(path string) {
+	if r != nil {
+		r.InjectionPath = path
+	}
+}
+
+func (r *Registry) applyOperatorInjection(request contracts.CanonicalRequest, platform string, external bool, keyID string) contracts.CanonicalRequest {
+	if r == nil {
+		return request
+	}
+	defer func() { _ = recover() }()
+	path := r.InjectionPath
+	if path == "" {
+		path = r.StateDir + string(filepath.Separator) + "injection.json"
+		if r.StateDir == "" {
+			path = "data/injection.json"
+		}
+	}
+	store := ForInjectionStore(path)
+	blocks := store.Blocks()
+	externalPlatforms := []string{}
+	if external && platform != "" {
+		externalPlatforms = []string{platform}
+	}
+	return r.applyInjection(request, platform, external, externalPlatforms, blocks, keyID)
 }

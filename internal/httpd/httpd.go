@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xincen0725/token-freedom/internal/core/apikeys"
 	"github.com/xincen0725/token-freedom/internal/core/compactionreport"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
 	"github.com/xincen0725/token-freedom/internal/core/render"
@@ -105,6 +106,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/console/requests", s.handleConsoleRequests)
 	mux.HandleFunc("POST /v1/tools/agentic_search", s.handleAgenticSearchTool)
 	mux.HandleFunc("POST /v1/tools/tavily_search", s.handleTavilySearchTool)
+	mux.HandleFunc("GET /api/console/injection", s.handleInjectionGet)
+	mux.HandleFunc("POST /api/console/injection/preview", s.handleInjectionPreview)
+	mux.HandleFunc("POST /api/console/injection/save", s.handleInjectionSave)
+	mux.HandleFunc("POST /api/console/injection/delete", s.handleInjectionDelete)
 	if s.Console != nil {
 		mux.HandleFunc("GET /console", s.handleConsole)
 	}
@@ -256,14 +261,14 @@ func (s *Server) handleChatCompletionsDirect(w http.ResponseWriter, r *http.Requ
 	}
 
 	if !parsed.Stream {
-		s.serveBuffered(w, parsed, model, report, service.ProtocolChat)
+		s.serveBuffered(w, parsed, model, report, service.ProtocolChat, s.keyIDFor(r))
 		return
 	}
 	out := func(frame string) error {
 		start()
 		return writeSSE(w, flusher, frame)
 	}
-	status, upstreamErr := s.Registry.ForwardWithOptions(parsed, model, out, report, service.ProtocolChat, true)
+	status, upstreamErr := s.Registry.ForwardWithOptions(parsed, model, out, report, service.ProtocolChat, true, s.keyIDFor(r))
 	if upstreamErr != nil {
 		var refusal *service.RefusalError
 		if errors.As(upstreamErr, &refusal) {
@@ -358,9 +363,11 @@ func (s *Server) handleRuntimeView(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleRuntimeUpdate flips one runtime switch; body/query merged, query
-// wins, unknown keys ignored, effective on the next request. Mirrors the
-// legacy console_runtime_update answer shape.
+// handleRuntimeUpdate is legacy console_runtime_update
+// (POST /api/console/settings/runtime): body (dict) and 21 typed query params
+// merge, query wins over body, absent/empty query omitted. FastAPI types bool
+// params as bool ("true"/"false"/"1"/"0" -> bool, non-boolean string -> 422)
+// and int params as int (non-integer string -> 422); str params stay strings.
 func (s *Server) handleRuntimeUpdate(w http.ResponseWriter, r *http.Request) {
 	if !isLoopback(r) {
 		writeErr(w, http.StatusForbidden, "console is loopback-only", "permission_error", "forbidden")
@@ -372,10 +379,24 @@ func (s *Server) handleRuntimeUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	payload := map[string]any{}
 	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&payload)
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if len(trimSpaceBytes(raw)) > 0 {
+			_ = json.Unmarshal(raw, &payload)
+		}
 	}
-	query := r.URL.Query()
-	merged := map[string]any{}
+	// FastAPI annotation types for named query params (routes.py:2143-2166).
+	boolKeys := map[string]bool{
+		"require_stream": true, "search_prefetch_enabled": true,
+		"context_compress_enabled": true, "tool_output_compress_enabled": true,
+		"tool_output_archive_enabled": true, "agent_rules_enabled": true,
+		"memory_prompt_enabled": true, "daily_activity_enabled": true,
+	}
+	intKeys := map[string]bool{
+		"context_compress_trigger_percent": true, "image_retain_rounds": true,
+		"daily_activity_hour": true, "commit_guard_continuations": true,
+		"loop_guard_repeat": true, "loop_guard_window": true,
+	}
+	known := map[string]bool{}
 	for _, key := range []string{
 		"require_stream", "search_prefetch_enabled",
 		"context_compress_enabled", "context_compress_mode",
@@ -390,18 +411,95 @@ func (s *Server) handleRuntimeUpdate(w http.ResponseWriter, r *http.Request) {
 		"memory_project_root", "memory_system_file",
 		"commit_guard_continuations", "loop_guard_repeat", "loop_guard_window",
 	} {
-		if value, found := payload[key]; found {
+		known[key] = true
+	}
+	query := r.URL.Query()
+	merged := map[string]any{}
+	for key, value := range payload {
+		if known[key] {
 			merged[key] = value
 		}
-		if value := query.Get(key); value != "" {
-			merged[key] = value
+	}
+	for key := range known {
+		values, present := query[key]
+		if !present || len(values) == 0 {
+			continue
 		}
+		raw := values[len(values)-1]
+		if boolKeys[key] {
+			switch lowerStringASCII(raw) {
+			case "true", "1", "yes", "on":
+				merged[key] = true
+			case "false", "0", "no", "off":
+				merged[key] = false
+			default:
+				writeErr(w, http.StatusUnprocessableEntity, "Input should be a valid boolean, unable to interpret input", "validation_error", "unprocessable_entity")
+				return
+			}
+			continue
+		}
+		if intKeys[key] {
+			parsed, ok := parseIntStrict(raw)
+			if !ok {
+				writeErr(w, http.StatusUnprocessableEntity, "Input should be a valid integer, unable to parse string as an integer", "validation_error", "unprocessable_entity")
+				return
+			}
+			merged[key] = parsed
+			continue
+		}
+		merged[key] = raw
 	}
 	w.Header().Set("Content-Type", "application/json")
 	writeJSON(w, map[string]any{
 		"ok":      true,
 		"runtime": s.Settings.UpdateFrom(merged),
 	})
+}
+
+func trimSpaceBytes(raw []byte) []byte {
+	start := 0
+	for start < len(raw) && (raw[start] == ' ' || raw[start] == '\n' || raw[start] == '\r' || raw[start] == '\t') {
+		start++
+	}
+	return raw[start:]
+}
+
+func lowerStringASCII(text string) string {
+	out := make([]byte, len(text))
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		out[i] = c
+	}
+	return string(out)
+}
+
+func parseIntStrict(text string) (int, bool) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return 0, false
+	}
+	value := 0
+	sign := 1
+	index := 0
+	if text[0] == '+' || text[0] == '-' {
+		if text[0] == '-' {
+			sign = -1
+		}
+		index = 1
+	}
+	if index >= len(text) {
+		return 0, false
+	}
+	for ; index < len(text); index++ {
+		if text[index] < '0' || text[index] > '9' {
+			return 0, false
+		}
+		value = value*10 + int(text[index]-'0')
+	}
+	return sign * value, true
 }
 
 // handlePlatformEnabled mirrors POST /api/console/platforms/{platform}/enabled:
@@ -645,3 +743,10 @@ func writeErr(w http.ResponseWriter, status int, msg, typ, code string) {
 }
 
 const version = "0.1.0-p1"
+
+// keyIDFor mirrors legacy ApiKeyPolicy(key=key).scope_id for the current
+// request (cfg-<sha256[:8]> for an id-less configured key, "" otherwise).
+func (s *Server) keyIDFor(r *http.Request) string {
+	candidate := apikeys.Candidate(r.Header.Get("Authorization"), r.Header.Get)
+	return apikeys.ScopeIDFor(candidate, s.Config.APIKeys)
+}
