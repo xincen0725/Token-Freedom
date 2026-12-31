@@ -272,6 +272,9 @@ func (r *Registry) ForwardWithOptions(
 	parsed = r.applyMemoryPrompt(parsed, provider.Platform, providerIsExternal(provider))
 	parsed = r.applyAgentRules(parsed, provider.Platform)
 	parsed = r.applyLoopGuard(parsed)
+	// Legacy adapters run tool_output.prepare_history on the body rows after
+	// the loop guard; Go does it once here on canonical tool messages.
+	parsed = r.applyToolOutput(parsed)
 	// Every forwarding path renders through streamSink, never straight to
 	// out: the legacy route holds the response back until the first real
 	// event (_prefetch_first), so a failure that happens before any output

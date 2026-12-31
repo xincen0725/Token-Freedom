@@ -628,6 +628,19 @@ func (s *Settings) SetPlatformEnabled(platform string, enabled bool) map[string]
 	return s.View()
 }
 
+// ToolOutputPolicy returns the per-result archive/compress switches (legacy
+// tool_output_archive_enabled / tool_output_compress_enabled; both default
+// true). A nil store reads both off, matching legacy prepare_history returning
+// zero when runtime_settings is absent.
+func (s *Settings) ToolOutputPolicy() (compress, archive bool) {
+	if s == nil {
+		return false, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ToolOutputCompressEnabled, s.ToolOutputArchiveEnabled
+}
+
 // MemoryPromptPolicy returns the memory-maintenance prompt switches (legacy
 // memory_prompt_enabled / memory_prompt_platforms / memory_system_file). An
 // empty platform list means every memory-capable platform; a nil store reads
