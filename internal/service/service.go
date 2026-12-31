@@ -48,6 +48,9 @@ type Registry struct {
 	// RetrySleep is the retry executor's sleeper; nil sleeps the real clock.
 	// Tests inject a recorder to avoid wall-clock waits.
 	RetrySleep func(float64)
+	// PrefetchSearch overrides the search backend used by search prefetch;
+	// nil calls the Tavily backend. Tests inject a stub.
+	PrefetchSearch PrefetchSearchFunc
 }
 
 // ErrNoRoute is the resolution failure when no enabled provider's
@@ -264,6 +267,10 @@ func (r *Registry) ForwardWithOptions(
 		reason := r.ResolutionError(model)
 		return reason.Status, reason
 	}
+	// Legacy _maybe_prefetch_search runs before _resolve_runtime: it appends
+	// the search result as a trailing user message, then the route-time
+	// transforms below see it (image history, memory, agent rules, loop guard).
+	parsed = r.applyPrefetchSearch(parsed)
 	// Legacy _resolve_runtime runs _apply_image_history, then _apply_injection
 	// (memory prompt + operator blocks), agent rules, then _apply_loop_guard:
 	// after routing, before the body is built. Runs for every protocol and

@@ -628,6 +628,17 @@ func (s *Settings) SetPlatformEnabled(platform string, enabled bool) map[string]
 	return s.View()
 }
 
+// PrefetchEnabled reports whether gateway-side search prefetch is on (legacy
+// search_prefetch_enabled, default off). A nil store reads off.
+func (s *Settings) PrefetchEnabled() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.SearchPrefetchEnabled
+}
+
 // ToolOutputPolicy returns the per-result archive/compress switches (legacy
 // tool_output_archive_enabled / tool_output_compress_enabled; both default
 // true). A nil store reads both off, matching legacy prepare_history returning
