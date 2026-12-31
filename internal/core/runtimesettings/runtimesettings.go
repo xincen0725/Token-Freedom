@@ -628,6 +628,19 @@ func (s *Settings) SetPlatformEnabled(platform string, enabled bool) map[string]
 	return s.View()
 }
 
+// CommitGuardLimit returns the commit-guard continuation budget (legacy
+// commit_guard_continuations, default 1; 0 switches the guard off). A nil
+// settings store still reads the legacy default of one re-issue: the legacy
+// route starts from max_continuations = 1 when runtime_settings is absent.
+func (s *Settings) CommitGuardLimit() int {
+	if s == nil {
+		return 1
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.CommitGuardContinuations
+}
+
 // LoopGuard returns the repeated-tool-call guard knobs (legacy
 // loop_guard_repeat / loop_guard_window); a zero repeat or window switches the
 // guard off. A nil settings store means the guard is off (legacy

@@ -6,6 +6,7 @@ import (
 	"github.com/xincen0725/token-freedom/internal/adapters/workbuddy"
 	"github.com/xincen0725/token-freedom/internal/adapters/zcode"
 	"github.com/xincen0725/token-freedom/internal/core/classify"
+	"github.com/xincen0725/token-freedom/internal/core/commitguard"
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 	"github.com/xincen0725/token-freedom/internal/core/render"
 	"github.com/xincen0725/token-freedom/internal/sidecar"
@@ -42,6 +43,9 @@ type streamSink struct {
 	events []contracts.CanonicalEvent
 	// collected is the buffered outcome once finish ran (nil = not yet).
 	collected *render.CollectedResult
+	// guard observes the events of the leg being forwarded for commit-guard
+	// judgement (legacy commit_guard.guarded); nil disables observation.
+	guard *commitguard.StreamGuard
 }
 
 // streamWriter is the per-protocol live renderer the sink feeds: the chat
@@ -98,6 +102,11 @@ func (s *streamSink) emit(event contracts.CanonicalEvent) error {
 		frames := s.writer.Feed(event, s.model)
 		s.stopped = true
 		return s.out(joinFrames(frames))
+	}
+	if s.guard != nil {
+		// Legacy commit_guard.guarded observes the stream while passing every
+		// event through; the decision is made after the leg closes cleanly.
+		s.guard.Observe(event)
 	}
 	if !s.stream {
 		// Buffered turn: hold the event; collect happens in finish.

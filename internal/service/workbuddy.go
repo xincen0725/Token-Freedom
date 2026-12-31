@@ -113,7 +113,7 @@ func (r *Registry) forwardWorkbuddy(
 	provider *providers.ProviderConfig,
 	model string,
 	sink *streamSink,
-) (int, error) {
+) error {
 	pool := poolFor(r, *provider)
 	prompt, promptMode := "", "passthrough"
 	if r.Settings != nil {
@@ -178,7 +178,7 @@ func (r *Registry) forwardWorkbuddy(
 		pool.mu.Unlock()
 		return err
 	})
-	return sink.finish(err)
+	return err
 }
 
 func cloneAccounts(accounts []workbuddy.AccountFields) []workbuddy.AccountFields {

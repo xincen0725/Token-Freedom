@@ -17,6 +17,7 @@ import (
 	"github.com/xincen0725/token-freedom/internal/adapters/qoder"
 	"github.com/xincen0725/token-freedom/internal/adapters/vibe"
 	"github.com/xincen0725/token-freedom/internal/adapters/zcode"
+	"github.com/xincen0725/token-freedom/internal/core/commitguard"
 	"github.com/xincen0725/token-freedom/internal/core/compactionreport"
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
@@ -274,26 +275,48 @@ func (r *Registry) ForwardWithOptions(
 	// announcement written before the turn started made every pre-stream
 	// error look like a mid-stream one.
 	sink := newRouteSink(model, out, protocol, stream)
-	if provider.Kind == "zcode-native" {
+	// Legacy _commit_guard_wrapped: observe the first leg; a clean text-only
+	// turn whose tail reads as a forward commitment is re-issued once with a
+	// nudge appended (same provider, same retry/cooldown path). The
+	// continuation is not guarded again, matching the legacy single re-issue.
+	sink.guard = commitguard.NewStreamGuard(r.Settings.CommitGuardLimit())
+	err := r.forwardOnce(parsed, provider, client, model, report, sink)
+	if err == nil && !sink.halted() {
+		if followUp, ok := sink.guard.FollowUp(parsed); ok {
+			logCommitGuardFollowUp(provider, parsed.Model, sink.guard.Text())
+			err = r.forwardOnce(followUp, provider, client, model, report, sink)
+		}
+	}
+	return sink.finish(err)
+}
+
+// forwardOnce runs one upstream leg -- the original turn or its commit-guard
+// continuation -- through the provider-kind-specific forwarder. The caller
+// owns sink.finish so a continuation can keep feeding the same renderer.
+func (r *Registry) forwardOnce(
+	parsed contracts.CanonicalRequest,
+	provider *providers.ProviderConfig,
+	client *sidecar.Client,
+	model string,
+	report *compactionreport.State,
+	sink *streamSink,
+) error {
+	switch provider.Kind {
+	case "zcode-native":
 		return r.forwardZcode(parsed, provider, model, sink)
-	}
-	if provider.Kind == "qoder-native" {
+	case "qoder-native":
 		return r.forwardQoder(parsed, provider, model, sink)
-	}
-	if provider.Kind == "vibe-native" {
+	case "vibe-native":
 		return r.forwardVibe(parsed, provider, model, sink)
-	}
-	if provider.Kind == "codearts-native" {
+	case "codearts-native":
 		return r.forwardCodearts(parsed, provider, model, sink)
-	}
-	if provider.Kind == "grok-native" {
+	case "grok-native":
 		return r.forwardGrok(parsed, provider, model, sink)
-	}
-	if provider.Kind == "workbuddy-native" {
+	case "workbuddy-native":
 		return r.forwardWorkbuddy(parsed, provider, model, sink)
 	}
 	if client == nil {
-		return 0, ErrNoRoute
+		return ErrNoRoute
 	}
 	// The route-level retry executor (legacy resilient_stream) wraps one
 	// fresh client stream per attempt: transient 5xx/network failures before
@@ -318,11 +341,11 @@ func (r *Registry) ForwardWithOptions(
 	if failure := retry.ResilientStream(factory, provider.ID, r.retryPolicy(), sink.emit,
 		r.retryTerminal(provider, client, model), r.retrySleep()); failure != nil {
 		if last != nil {
-			return sink.finish(last)
+			return last
 		}
-		return sink.finish(errors.New(failure.Error()))
+		return errors.New(failure.Error())
 	}
-	return sink.finish(nil)
+	return nil
 }
 
 // forwardZcode rebuilds the direct client from the provider config and
@@ -335,7 +358,7 @@ func (r *Registry) forwardZcode(
 	provider *providers.ProviderConfig,
 	model string,
 	sink *streamSink,
-) (int, error) {
+) error {
 	client := zcodeClientFromConfig(provider)
 	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
@@ -343,7 +366,7 @@ func (r *Registry) forwardZcode(
 		}
 		return nil
 	})
-	return sink.finish(err)
+	return err
 }
 
 // forwardQoder rebuilds the direct qoder client from the provider
@@ -355,7 +378,7 @@ func (r *Registry) forwardQoder(
 	provider *providers.ProviderConfig,
 	model string,
 	sink *streamSink,
-) (int, error) {
+) error {
 	client := qoderClientFromConfig(provider)
 	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 		if upstreamErr := client.Stream(parsed, attemptEmit); upstreamErr != nil {
@@ -363,7 +386,7 @@ func (r *Registry) forwardQoder(
 		}
 		return nil
 	})
-	return sink.finish(err)
+	return err
 }
 
 // qoderClientFromConfig builds the direct client: token for the account
@@ -390,7 +413,7 @@ func (r *Registry) forwardVibe(
 	provider *providers.ProviderConfig,
 	model string,
 	sink *streamSink,
-) (int, error) {
+) error {
 	client := vibeClientFromConfig(provider)
 	r.attachVibeRenewal(client, provider)
 	err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
@@ -399,7 +422,7 @@ func (r *Registry) forwardVibe(
 		}
 		return nil
 	})
-	return sink.finish(err)
+	return err
 }
 
 func vibeClientFromConfig(provider *providers.ProviderConfig) *vibe.Client {
@@ -445,7 +468,7 @@ func (r *Registry) forwardCodearts(
 	provider *providers.ProviderConfig,
 	model string,
 	sink *streamSink,
-) (int, error) {
+) error {
 	if dispatcher := r.codeartsDispatcher(provider); dispatcher != nil {
 		// File-backed pool: every turn takes the next usable seat; a
 		// credit-exhausted answer parks that account on its doubling ladder
@@ -453,7 +476,7 @@ func (r *Registry) forwardCodearts(
 		err := r.resilientNative(provider, model, sink, func(attemptEmit func(contracts.CanonicalEvent) error) error {
 			return dispatcher.Stream(parsed, attemptEmit)
 		})
-		return sink.finish(err)
+		return err
 	}
 	// No state file: the bundle/env credential is a single-shot sender. It
 	// still shares one per-account seat table per provider across turns
@@ -467,7 +490,7 @@ func (r *Registry) forwardCodearts(
 		}
 		return nil
 	})
-	return sink.finish(err)
+	return err
 }
 
 func codeartsClientFromConfig(provider *providers.ProviderConfig) *codearts.Client {
@@ -521,7 +544,7 @@ func (r *Registry) forwardGrok(
 	provider *providers.ProviderConfig,
 	model string,
 	sink *streamSink,
-) (int, error) {
+) error {
 	var err error
 	if dispatcher := r.grokDispatcher(provider); dispatcher != nil {
 		// File-backed pool: every turn takes the next usable seat, paces it,
@@ -530,7 +553,7 @@ func (r *Registry) forwardGrok(
 			return dispatcher.Stream(parsed, attemptEmit)
 		})
 		err = grokPoolRefusal(provider.ID, err)
-		return sink.finish(err)
+		return err
 	}
 	// No state file: the bundle/env credential is a single-shot sender.
 	client := grokClientFromConfig(provider)
@@ -541,7 +564,7 @@ func (r *Registry) forwardGrok(
 		}
 		return nil
 	})
-	return sink.finish(err)
+	return err
 }
 
 func grokClientFromConfig(provider *providers.ProviderConfig) *grok.Client {
