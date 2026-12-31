@@ -628,6 +628,22 @@ func (s *Settings) SetPlatformEnabled(platform string, enabled bool) map[string]
 	return s.View()
 }
 
+// MemoryPromptPolicy returns the memory-maintenance prompt switches (legacy
+// memory_prompt_enabled / memory_prompt_platforms / memory_system_file). An
+// empty platform list means every memory-capable platform; a nil store reads
+// off. The returned slice is a copy.
+func (s *Settings) MemoryPromptPolicy() (enabled bool, platforms []string, systemFile string) {
+	if s == nil {
+		return false, nil, ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.MemoryPromptPlatforms) > 0 {
+		platforms = append([]string(nil), s.MemoryPromptPlatforms...)
+	}
+	return s.MemoryPromptEnabled, platforms, s.MemorySystemFile
+}
+
 // AgentRulesPolicy returns the operator's agent-rules switch and platform
 // scope (legacy agent_rules_enabled / agent_rules_platforms); an empty scope
 // means every platform. A nil store reads off.
