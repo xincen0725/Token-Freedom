@@ -151,8 +151,8 @@ func SetEnabled(accountsDir, uid string, enabled bool) error {
 // label removes the key so the card falls back to its derived name.
 func SetLabel(accountsDir, uid, label string) (string, error) {
 	cleaned := strings.TrimSpace(label)
-	if len(cleaned) > 120 {
-		cleaned = cleaned[:120]
+	if runes := []rune(cleaned); len(runes) > 120 {
+		cleaned = string(runes[:120])
 	}
 	StateLock.Lock()
 	defer StateLock.Unlock()
@@ -407,10 +407,33 @@ func ReserveOverrideOf(accountsDir, uid string) *float64 {
 func LoadAccountsWithState(directory, legacy string, decode func(string) string) []AccountFields {
 	rows := LoadAccountRecords(directory, legacy, decode)
 	stored := LoadState(directory)
+	kept := make([]AccountFields, 0, len(rows))
 	for index := range rows {
-		ApplyStoredState(&rows[index], stored[rows[index].UID])
+		entry := stored[rows[index].UID]
+		// legacy workbuddy_native.py:823-825: tombstoned uids are hidden.
+		if entry != nil && pyTruthyW(entry["removed_at"]) {
+			continue
+		}
+		ApplyStoredState(&rows[index], entry)
+		kept = append(kept, rows[index])
 	}
-	return rows
+	return kept
+}
+
+func pyTruthyW(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return false
+	case bool:
+		return typed
+	case string:
+		return typed != ""
+	case float64:
+		return typed != 0
+	case int:
+		return typed != 0
+	}
+	return true
 }
 
 // StateError is the refusal for an invalid override value.
@@ -429,4 +452,103 @@ func numberOfW(value any) (float64, bool) {
 		return parsed, err == nil
 	}
 	return 0, false
+}
+
+// MarkRemoved is legacy state.mark_removed: writes removed_at tombstone and
+// drops earlier per-account state in one assignment.
+func MarkRemoved(accountsDir, uid string) error {
+	StateLock.Lock()
+	defer StateLock.Unlock()
+	data := readState(StatePath(accountsDir))
+	accounts, _ := data["accounts"].(map[string]any)
+	if accounts == nil {
+		accounts = map[string]any{}
+		data["accounts"] = accounts
+	}
+	accounts[uid] = map[string]any{"removed_at": time.Now().Unix()}
+	return writeState(StatePath(accountsDir), data)
+}
+
+// UnmarkRemoved is legacy state.unmark_removed: lifts the removed_at marker.
+func UnmarkRemoved(accountsDir, uid string) error {
+	StateLock.Lock()
+	defer StateLock.Unlock()
+	path := StatePath(accountsDir)
+	data := readState(path)
+	accounts, _ := data["accounts"].(map[string]any)
+	entry, ok := accounts[uid].(map[string]any)
+	if !ok {
+		return nil
+	}
+	if _, present := entry["removed_at"]; !present {
+		return nil
+	}
+	delete(entry, "removed_at")
+	if len(entry) == 0 {
+		delete(accounts, uid)
+	}
+	return writeState(path, data)
+}
+
+// RemovedUids returns uids carrying a truthy removed_at tombstone.
+func RemovedUids(accountsDir string) map[string]bool {
+	out := map[string]bool{}
+	for uid, entry := range LoadState(accountsDir) {
+		if pyTruthyW(entry["removed_at"]) {
+			out[uid] = true
+		}
+	}
+	return out
+}
+
+// SetAutoDisabled is legacy state.set_auto_disabled: enabled=false plus
+// auto_disabled reason (<=200 chars) and timestamp.
+func SetAutoDisabled(accountsDir, uid, reason string) error {
+	runes := []rune(reason)
+	if len(runes) > 200 {
+		reason = string(runes[:200])
+	}
+	StateLock.Lock()
+	defer StateLock.Unlock()
+	path := StatePath(accountsDir)
+	data := readState(path)
+	entry := accountEntry(data, uid)
+	entry["enabled"] = false
+	entry["auto_disabled"] = reason
+	entry["auto_disabled_at"] = time.Now().Unix()
+	return writeState(path, data)
+}
+
+// ClearAutoDisabled is legacy state.clear_auto_disabled: returns whether the
+// marker was set and cleared.
+func ClearAutoDisabled(accountsDir, uid string) bool {
+	StateLock.Lock()
+	defer StateLock.Unlock()
+	path := StatePath(accountsDir)
+	data := readState(path)
+	entry, ok := data["accounts"].(map[string]any)[uid].(map[string]any)
+	if !ok {
+		return false
+	}
+	if _, present := entry["auto_disabled"]; !present {
+		return false
+	}
+	delete(entry, "auto_disabled")
+	delete(entry, "auto_disabled_at")
+	_ = writeState(path, data)
+	return true
+}
+
+// ClearAccountState is legacy state.clear(uid): removes the uid entry from
+// state.json (account removed/trashed).
+func ClearAccountState(accountsDir, uid string) error {
+	StateLock.Lock()
+	defer StateLock.Unlock()
+	path := StatePath(accountsDir)
+	data := readState(path)
+	accounts, _ := data["accounts"].(map[string]any)
+	if accounts != nil {
+		delete(accounts, uid)
+	}
+	return writeState(path, data)
 }
