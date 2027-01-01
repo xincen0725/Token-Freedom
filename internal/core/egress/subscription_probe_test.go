@@ -229,6 +229,8 @@ func TestProbeReportsTheObservedAddressAndRefusals(t *testing.T) {
 		case "/slow":
 			time.Sleep(300 * time.Millisecond)
 			_, _ = w.Write([]byte("203.0.113.7"))
+		case "/moved":
+			http.Redirect(w, r, "/ip", http.StatusFound)
 		default:
 			http.NotFound(w, r)
 		}
@@ -250,6 +252,14 @@ func TestProbeReportsTheObservedAddressAndRefusals(t *testing.T) {
 	egress.ProbeURL = echo.URL + "/json"
 	if json := pool.Probe("", "", 5); json["ok"] != true || json["ip"] != "198.51.100.9" {
 		t.Fatalf("json probe = %#v", json)
+	}
+	// Redirects are not followed (legacy follow_redirects=False): the 302 is
+	// the answer, status < 400 keeps ok=true, and ExtractIP falls back to the
+	// first line of the redirect page — the legacy _extract_ip oracle returns
+	// the very same literal for Go's http.Redirect body.
+	egress.ProbeURL = echo.URL + "/moved"
+	if moved := pool.Probe("", "", 5); moved["ok"] != true || moved["ip"] != `<a href="/ip">Found</a>.` || moved["egress_id"] != "direct" || moved["error"] != "" {
+		t.Fatalf("redirect probe = %#v", moved)
 	}
 	egress.ProbeURL = echo.URL + "/ip"
 

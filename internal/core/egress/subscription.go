@@ -180,6 +180,11 @@ func (p *Pool) Probe(egressID, proxy string, timeout float64) map[string]any {
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   time.Duration(timeout * float64(time.Second)),
+		// Legacy probe's client sets follow_redirects=False: a 3xx answer is
+		// returned as-is (status < 400, likely empty body), never followed.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 	response, err := client.Get(ProbeURL)
 	if err != nil {
