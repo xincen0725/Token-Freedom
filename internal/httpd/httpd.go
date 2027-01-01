@@ -132,6 +132,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/console/keys", s.handleConsoleKeyCreate)
 	mux.HandleFunc("DELETE /api/console/keys/{key_id}", s.handleConsoleKeyRevoke)
 	mux.HandleFunc("GET /api/console/logs", s.handleConsoleLogs)
+	mux.HandleFunc("GET /api/console/usage", s.handleConsoleUsage)
 	mux.HandleFunc("GET /api/console/tavily", s.handleConsoleTavily)
 	mux.HandleFunc("POST /api/console/tavily/keys", s.handleConsoleTavilyAddKey)
 	mux.HandleFunc("DELETE /api/console/tavily/keys", s.handleConsoleTavilyRemoveKey)
