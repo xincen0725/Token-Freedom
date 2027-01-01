@@ -3,6 +3,27 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2027-01-01 —— P8 第七十四片：Tavily 控制台密钥池与官方用量面板
+
+- 新增 Tavily 官方用量读取（旧版 `providers/tavily_usage.py` 逐字翻译）：
+  `GET https://api.tavily.com/usage` 携带 Bearer key，逐 key 并发读取、顺序
+  与 key 文件一致；数字字段保留 null 与 0 的区别，剩余额度 = max(0, limit −
+  usage)；401 标注「401 无效或已撤销」、其它状态 `HTTP <code>`、非 JSON/结构
+  不符分别给出中文原因，网络失败只记 `网络失败：<类名>` 不抛出。
+- 新增控制台路由（loopback-only）：
+  - `GET /api/console/tavily`：官方读数与本地计数并排，不归一化；官方读不到
+    remaining 时回落本地估算并标注来源，列出已删除 key 的本地遗留（orphaned），
+    汇总 healthy / total_remaining / plan；备注随行返回。
+  - `POST /api/console/tavily/keys`：先经官方接口验签再加入池子；重复 409、
+    验签失败 400 并带原因、空 key 400、坏请求体 400；成功后整份原子重写 key
+    文件（去空去重保序、保留在池 key 的备注），并刷新进程级密钥池。
+  - `DELETE /api/console/tavily/keys?masked=`：按掩码名删除，未知 404、缺参
+    400，剩余备注保留。
+  - `POST /api/console/tavily/notes`（旧版既有、非契约清单）：按掩码名设置或
+    清除备注（去空白、最多 120 字符），未知 404。
+- 57 包全绿、`tavily`/`httpd` 两包 `-race` 绿、契约 sanity 78/81 且 snapshot
+  in sync、新增 8 项测试；契约未实现路由 50 → 47 条。
+
 ## 2027-01-01 —— P8 第七十三片：根页、密钥池、日志、设置与限额六条控制台路由
 
 - 新增运行时 API 密钥存储（旧版 `api/keys.py` 逐字翻译）：`hub-` 前缀 +
