@@ -46,6 +46,24 @@ type Layout struct {
 	ProjectFile   string
 	Daily         bool
 	WorkspaceHint string
+	// Storage is how the file may be written: "markdown" (append/replace only
+	// the gateway-owned section) or "profile" (the CLI envelope, rewritten whole).
+	Storage string
+	// Basis is the evidence tag shown by the console: [obs] read off the
+	// client, [inf] inferred from its instructions, [neg] documented negative.
+	Basis string
+}
+
+// NoMemoryReasons explains, per platform without a file-based memory, why no
+// block is sent (legacy NO_MEMORY_REASONS).
+var NoMemoryReasons = map[string]string{
+	"codearts": "归档未记录可写回的记忆文件",
+	"grok":     "归档未记录可写回的记忆文件",
+	"kiro":     "steering 文件路径未在本项目归档中核实，暂不发",
+	"orca":     "客户端无 system prompt、无记忆子系统（ORCATERM-RE-REPORT.md）",
+	"trae":     "记忆由服务端变量注入（enable_inject_chat_memory_variables），无落盘文件",
+	"minimax":  "运行态在 ~/.minimax/v2/sqlite/runtime-state.sqlite，归档未见 AGENTS.md / MEMORY.md",
+	"vibe":     "归档未记录可写回的记忆文件",
 }
 
 var layouts = []Layout{
@@ -62,6 +80,13 @@ var layouts = []Layout{
 		WorkspaceHint: "会话工作目录＝本次任务的 cwd；未指定工作区时桌面版在 " +
 			"`~/.workbuddy/projects/<工作区路径转成的目录名>/`（本机示例 " +
 			"`~/.workbuddy/projects/d-Projects-apihubplan/`）",
+		Storage: "markdown",
+		Basis: "[obs] 两个版本都按账号存放：`~/.workbuddy/user-<uid>-personal/MEMORY.md`（国内版本机 31 KB）、" +
+			"`~/.workbuddy-ai/user-<uid>-personal/MEMORY.md`（国际版，本机两个账号目录均有 SOUL/IDENTITY/USER）；" +
+			"项目级 `<工作区>/.workbuddy/memory/MEMORY.md` + `<日期>.md`；" +
+			"会话级 `~/.workbuddy/projects/<工作区名>/`。" +
+			"`~/.workbuddy/MEMORY.md` 是另一份文件、不被注入；" +
+			"`~/.workbuddy-ai/memory/<uid>_memory.md` 是外部线路经网关写下的 profile",
 	},
 	{
 		Platform:    "zcode",
@@ -71,6 +96,10 @@ var layouts = []Layout{
 		ProjectDir:  ".zcode",
 		ProjectFile: "AGENTS.md",
 		Daily:       false,
+		Storage:     "markdown",
+		Basis: "[obs] ZCode 逆向：用户级 `~/.zcode/AGENTS.md` + " +
+			"工作区 `<ws>/.zcode/AGENTS.md`" +
+			"（zcode-reverse-report.md:85,159）",
 	},
 	{
 		Platform:    "qoder",
@@ -80,6 +109,9 @@ var layouts = []Layout{
 		ProjectDir:  ".",
 		ProjectFile: "AGENTS.md",
 		Daily:       false,
+		Storage:     "markdown",
+		Basis: "[inf] Qoder 系统提示词把 AGENTS.md 列为 durable instructions" +
+			"（QODER-SYSTEM-PROMPT.md）；用户级 `~/.qoder/AGENTS.md` 未实测",
 	},
 }
 

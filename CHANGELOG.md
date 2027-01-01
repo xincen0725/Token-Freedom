@@ -3,6 +3,22 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2027-01-01 —— P8 第七十六片：记忆文件写回与归档层
+
+- 记忆模块补齐文件层（旧版 `core/memory.py` 写回/归档部分逐字翻译）：按平台定位
+  客户端正在读取的记忆文件（WorkBuddy 取解析后的 home 下 `user-<uid>-personal/MEMORY.md`，
+  无 uid 取最近修改者；找不到客户端文件时回落 CLI 存储 `~/.workbuddy-ai/memory/<uid>_memory.md`；
+  ZCode/Qoder 取用户级 `AGENTS.md`），并以该文件的格式（Markdown 段落 / CLI profile 信封）
+  读取或写回。
+- 写回语义：Markdown 文件只替换或追加网关自有的「## 记忆（网关维护）」段落，其余字节原样
+  保留；CLI profile 信封整份重写（`## Memory Block` 与 `RAW_JSON` 尾同步，不转义 HTML/中文）；
+  写入前先备份为 `.bak`，缺失文件拒绝创建，保留 LF 换行与文件权限。
+- 归档语义：超过 20000 字符的档案原样复制为 `<名称>.<YYYYMMDD-HHMMSS>.archive.md` 并重建
+  `INDEX.md`（按名排序列出每个归档的字节数）；原件与字节不变。
+- 记忆布局补充 `storage`/`basis` 元数据与无记忆平台的原因文案表；新增 5 项测试（含
+  10.9KB 旧版实跑黄金夹具覆盖路径/目标/读取/写入/归档/常量），59 包全绿、`memory` 包
+  `-race` 绿、契约 sanity 不变（本片不新增路由，未实现仍 46 条）。
+
 ## 2027-01-01 —— P8 第七十五片：`GET /api/console/usage` 用量统计与剩余额度
 
 - 新增用量统计聚合（旧版 `console/usage_stats.py` 逐字翻译）：一次遍历账本行
