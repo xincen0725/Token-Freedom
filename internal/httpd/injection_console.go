@@ -47,6 +47,15 @@ func joinPath(a, b string) string {
 
 func (s *Server) scopeChoices() map[string]any {
 	keys := []map[string]string{}
+	if store := s.consoleKeyStore(); store != nil {
+		for _, key := range store.List() {
+			label := key.Label
+			if label == "" {
+				label = key.Masked()
+			}
+			keys = append(keys, map[string]string{"id": key.ID, "label": label})
+		}
+	}
 	for _, raw := range s.Config.APIKeys {
 		keys = append(keys, map[string]string{"id": apikeys.ScopeID(raw), "label": "配置密钥"})
 	}

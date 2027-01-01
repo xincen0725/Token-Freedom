@@ -267,3 +267,100 @@ func TestConcurrentUpdatesStayConsistent(t *testing.T) {
 		t.Fatal("the reloaded value is negative")
 	}
 }
+
+// The console limits payload reader applies the legacy update() coercions:
+// junk and negatives collapse to 0, blank overrides inherit (delete), unknown
+// keys and non-dict patches are ignored, numeric strings parse, bool is 1/0,
+// and credits_refresh_hours clamps to [0, 168] while a bad value keeps the
+// stored one.
+func TestUpdateFromMapAppliesLegacyCoercionsAndPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "limits.json")
+	store := guards.NewAccountLimits(path)
+	result := store.UpdateFromMap(map[string]any{
+		"reserve_credits": map[string]any{
+			"global": "42",
+			"platforms": map[string]any{
+				"WorkBuddy": "",
+				"orca":      "-1",
+				"x":         nil,
+			},
+		},
+		"daily_token_limit":    map[string]any{"global": true},
+		"expiring_window_days": map[string]any{"global": " +7 "},
+		"precheck_enabled":     map[string]any{"global": nil},
+		"unknown":              map[string]any{"global": 9},
+		"bad":                  "not a dict",
+	}, "999")
+
+	limits := result["limits"].(map[string]any)
+	reserve := limits["reserve_credits"].(map[string]any)
+	if reserve["global"] != 42 {
+		t.Fatalf("reserve global = %v, want 42", reserve["global"])
+	}
+	platforms := reserve["platforms"].(map[string]any)
+	if len(platforms) != 1 || platforms["orca"] != 0 {
+		t.Fatalf("reserve platforms = %v, want only orca:0", platforms)
+	}
+	if _, present := platforms["workbuddy"]; present {
+		t.Fatalf("blank override should be deleted: %v", platforms)
+	}
+	if limits["daily_token_limit"].(map[string]any)["global"] != 1 {
+		t.Fatalf("bool global = %v, want 1", limits["daily_token_limit"])
+	}
+	if limits["expiring_window_days"].(map[string]any)["global"] != 7 {
+		t.Fatalf("plus string = %v, want 7", limits["expiring_window_days"])
+	}
+	if limits["precheck_enabled"].(map[string]any)["global"] != 0 {
+		t.Fatalf("null global = %v, want 0", limits["precheck_enabled"])
+	}
+	if _, present := limits["unknown"]; present {
+		t.Fatal("unknown key was stored")
+	}
+	if result[guards.CreditsRefreshKey] != 168.0 {
+		t.Fatalf("hours = %v, want 168", result[guards.CreditsRefreshKey])
+	}
+
+	// A non-numeric hours string leaves the stored value untouched.
+	result = store.UpdateFromMap(nil, "abc")
+	if result[guards.CreditsRefreshKey] != 168.0 {
+		t.Fatalf("after invalid hours = %v, want 168", result[guards.CreditsRefreshKey])
+	}
+	// Zero is meaningful (turns the background refresh off).
+	result = store.UpdateFromMap(nil, 0.0)
+	if result[guards.CreditsRefreshKey] != 0.0 {
+		t.Fatalf("zero hours = %v", result[guards.CreditsRefreshKey])
+	}
+	// Clearing an override by blank string removes it.
+	store.UpdateFromMap(map[string]any{
+		"reserve_credits": map[string]any{"platforms": map[string]any{"orca": ""}},
+	}, nil)
+	if got := store.Value("reserve_credits", "orca"); got != 42 {
+		t.Fatalf("orca after clear = %d, want global 42", got)
+	}
+
+	reloaded := guards.NewAccountLimits(path)
+	if got := reloaded.Value("reserve_credits"); got != 42 {
+		t.Fatalf("reloaded reserve = %d, want 42", got)
+	}
+	// Legacy load() restores credits_refresh_hours only when > 0, so a saved
+	// 0 falls back to the shipped default 12 on the next start.
+	if reloaded.CreditsRefreshHours != guards.DefaultCreditsRefreshHours {
+		t.Fatalf("reloaded hours = %v, want default %v", reloaded.CreditsRefreshHours, guards.DefaultCreditsRefreshHours)
+	}
+}
+
+func TestReadQuotaUnitReturnsRecordedPlatformUnit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "guards.json")
+	state := guards.NewQuotaState(path, map[string]float64{"workbuddy": 3600})
+	remaining := 5.0
+	state.SetQuota("workbuddy", "intl", "u1", &remaining, " Credits ", nil)
+	if got := guards.ReadQuotaUnit(path, "workbuddy"); got != "credits" {
+		t.Fatalf("unit = %q, want credits", got)
+	}
+	if got := guards.ReadQuotaUnit(path, "grok"); got != "" {
+		t.Fatalf("unknown platform unit = %q, want empty", got)
+	}
+	if got := guards.ReadQuotaUnit("", "workbuddy"); got != "" {
+		t.Fatalf("empty path unit = %q, want empty", got)
+	}
+}

@@ -16,10 +16,13 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xincen0725/token-freedom/internal/core/apikeys"
 	"github.com/xincen0725/token-freedom/internal/core/compactionreport"
+	"github.com/xincen0725/token-freedom/internal/core/guards"
+	"github.com/xincen0725/token-freedom/internal/core/logbuffer"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
 	"github.com/xincen0725/token-freedom/internal/core/render"
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
@@ -55,6 +58,21 @@ type Config struct {
 	// StateDir is the key-pool state directory for direct mode; empty
 	// keeps pools memory-only.
 	StateDir string
+	// APIKeysFile overrides the console-minted key store path. Empty uses
+	// <StateDir>/api_keys.json, falling back to legacy data/api_keys.json
+	// when no state directory is configured.
+	APIKeysFile string
+	// Server and security fields reported by GET /api/console/settings
+	// (legacy ServerConfig / SecurityConfig). Zero values fall back to the
+	// legacy defaults (127.0.0.1:8800, INFO, 120 s idle, require_api_key
+	// true, allowed_ips 127.0.0.1/::1).
+	ServerHost                 string
+	ServerPort                 int
+	LogLevel                   string
+	MockUpstream               bool
+	UpstreamIdleTimeoutSeconds float64
+	RequireAPIKey              *bool
+	AllowedIPs                 []string
 }
 
 // maxPassThroughBody bounds the validated request the shell forwards; the
@@ -77,6 +95,15 @@ type Server struct {
 	// Registry is the direct-mode provider registry (P4-c); nil until
 	// main wires it from the providers file.
 	Registry *service.Registry
+	// APIKeyStore overrides the lazy console-minted key store (tests).
+	APIKeyStore *apikeys.KeyStore
+	// AccountLimits overrides the shared guard table (tests); otherwise the
+	// registry's shared instance or the state-dir file is used.
+	AccountLimits *guards.AccountLimits
+	// Logs is the console log ring; nil reads the process-wide logbuffer.Default.
+	Logs *logbuffer.Ring
+	// storesMu guards lazy console store construction.
+	storesMu sync.Mutex
 }
 
 // Transport is the HTTP seam used by the passthrough shell. The shape is
@@ -94,11 +121,17 @@ type Response struct {
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.handleRoot)
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("GET /debug/echo", s.handleDebugEcho)
+	mux.HandleFunc("GET /api/console/settings", s.handleConsoleSettings)
+	mux.HandleFunc("POST /api/console/settings/limits", s.handleConsoleLimitsUpdate)
 	mux.HandleFunc("POST /api/console/settings/runtime", s.handleRuntimeUpdate)
 	mux.HandleFunc("GET /api/console/settings/runtime", s.handleRuntimeView)
+	mux.HandleFunc("POST /api/console/keys", s.handleConsoleKeyCreate)
+	mux.HandleFunc("DELETE /api/console/keys/{key_id}", s.handleConsoleKeyRevoke)
+	mux.HandleFunc("GET /api/console/logs", s.handleConsoleLogs)
 	mux.HandleFunc("POST /api/console/platforms/{platform}/enabled", s.handlePlatformEnabled)
 	mux.HandleFunc("GET /api/console/accounts/{provider_id}/activity", s.handleAccountActivity)
 	mux.HandleFunc("POST /api/console/accounts/{provider_id}/test", s.handleAccountTest)
@@ -751,9 +784,22 @@ func writeErr(w http.ResponseWriter, status int, msg, typ, code string) {
 
 const version = "0.1.0-p1"
 
-// keyIDFor mirrors legacy ApiKeyPolicy(key=key).scope_id for the current
-// request (cfg-<sha256[:8]> for an id-less configured key, "" otherwise).
+// keyIDFor mirrors legacy require_api_key's request.state.api_key_id: config
+// api_keys first (cfg-<sha256[:8]>), then console-minted keys (their stable
+// id), "" when the request presented no matching key.
 func (s *Server) keyIDFor(r *http.Request) string {
 	candidate := apikeys.Candidate(r.Header.Get("Authorization"), r.Header.Get)
-	return apikeys.ScopeIDFor(candidate, s.Config.APIKeys)
+	token := bearerTokenFromCandidate(candidate)
+	if token == "" {
+		return ""
+	}
+	if id := apikeys.ScopeIDFor(token, s.Config.APIKeys); id != "" {
+		return id
+	}
+	if store := s.consoleKeyStore(); store != nil {
+		if matched := store.Matches(token); matched != nil {
+			return matched.ID
+		}
+	}
+	return ""
 }

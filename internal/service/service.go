@@ -20,6 +20,7 @@ import (
 	"github.com/xincen0725/token-freedom/internal/core/commitguard"
 	"github.com/xincen0725/token-freedom/internal/core/compactionreport"
 	"github.com/xincen0725/token-freedom/internal/core/contracts"
+	"github.com/xincen0725/token-freedom/internal/core/guards"
 	coreprotocol "github.com/xincen0725/token-freedom/internal/core/protocol"
 	"github.com/xincen0725/token-freedom/internal/core/providers"
 	"github.com/xincen0725/token-freedom/internal/core/retry"
@@ -54,6 +55,9 @@ type Registry struct {
 	// PrefetchSearch overrides the search backend used by search prefetch;
 	// nil calls the Tavily backend. Tests inject a stub.
 	PrefetchSearch PrefetchSearchFunc
+	// AccountLimits is the shared guard table legacy app.state.account_limits
+	// and providers.guards.install_limits expose to the console and pools.
+	AccountLimits *guards.AccountLimits
 }
 
 // ErrNoRoute is the resolution failure when no enabled provider's
@@ -63,6 +67,10 @@ var ErrNoRoute = errors.New("no provider serves this model")
 // NewRegistry builds the record; Start wires the sidecar clients once
 // the config is loaded.
 func NewRegistry(config []providers.ProviderConfig, settings *runtimesettings.Settings, stateDir string) *Registry {
+	limitsPath := ""
+	if stateDir != "" {
+		limitsPath = filepath.Join(stateDir, "account_limits.json")
+	}
 	return &Registry{
 		Config: config, Clients: map[string]*sidecar.Client{},
 		Settings: settings, StateDir: stateDir,
@@ -71,6 +79,9 @@ func NewRegistry(config []providers.ProviderConfig, settings *runtimesettings.Se
 		// process. Defaults are the legacy ProviderCooldowns() ones.
 		Cooldowns:   scheduler.NewProviderCooldowns(nil, scheduler.DefaultCooldownPolicy(), 300, 1800),
 		RetryPolicy: retry.DefaultPolicy(),
+		// An empty stateDir keeps the table memory-only (path ""), matching
+		// the registry's no-disk convention in tests.
+		AccountLimits: guards.NewAccountLimits(limitsPath),
 	}
 }
 

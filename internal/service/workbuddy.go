@@ -89,7 +89,11 @@ func poolFor(r *Registry, provider providers.ProviderConfig) *workbuddyPool {
 		},
 	}
 	if r.StateDir != "" {
-		pool.limits = guards.NewAccountLimits(filepath.Join(r.StateDir, "account_limits.json"))
+		if r.AccountLimits != nil {
+			pool.limits = r.AccountLimits
+		} else {
+			pool.limits = guards.NewAccountLimits(filepath.Join(r.StateDir, "account_limits.json"))
+		}
 	}
 	if transport, present := WorkbuddyChatTransport[provider.ID]; present {
 		pool.chatTransport = transport

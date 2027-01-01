@@ -26,6 +26,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -60,6 +61,9 @@ const CreditsRefreshKey = "credits_refresh_hours"
 func asLimitInt(value any) int {
 	switch typed := value.(type) {
 	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) {
+			return 0
+		}
 		if typed < 0 {
 			return 0
 		}
@@ -74,8 +78,23 @@ func asLimitInt(value any) int {
 			return 0
 		}
 		return int(typed)
+	case bool:
+		if typed {
+			return 1
+		}
+		return 0
 	case string:
 		trimmed := strings.TrimSpace(typed)
+		if trimmed == "" {
+			return 0
+		}
+		sign := 1
+		if trimmed[0] == '+' || trimmed[0] == '-' {
+			if trimmed[0] == '-' {
+				sign = -1
+			}
+			trimmed = trimmed[1:]
+		}
 		if trimmed == "" {
 			return 0
 		}
@@ -86,9 +105,50 @@ func asLimitInt(value any) int {
 			}
 			number = number*10 + int(r-'0')
 		}
+		if sign < 0 {
+			return 0
+		}
 		return number
 	}
 	return 0
+}
+
+// asCreditsRefreshHours mirrors Python float(value) for the refresh interval
+// patch: numbers and numeric strings parse, bool is 1/0, anything else keeps
+// the current stored value.
+func asCreditsRefreshHours(value any) (float64, bool) {
+	switch typed := value.(type) {
+	case float64:
+		if math.IsNaN(typed) {
+			return 0, false
+		}
+		return typed, true
+	case int:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	case bool:
+		if typed {
+			return 1, true
+		}
+		return 0, true
+	case string:
+		trimmed := strings.TrimSpace(typed)
+		if trimmed == "" {
+			return 0, false
+		}
+		parsed, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil {
+			return 0, false
+		}
+		if math.IsNaN(parsed) {
+			// Python min(168.0, nan) answers 168.0 (nan < 168 is false),
+			// and max(0.0, 168.0) keeps it.
+			return math.Inf(1), true
+		}
+		return parsed, true
+	}
+	return 0, false
 }
 
 func asLimitOverride(value any) *int {
@@ -359,6 +419,48 @@ func (s *AccountLimits) Update(limits map[string]LimitPatch, creditsRefreshHours
 	}
 	s.saveLocked()
 	return s.toDictLocked()
+}
+
+// UpdateFromMap applies the console's JSON payload shape
+// ({key: {global: n, platforms: {pid: n|none}}} plus credits_refresh_hours)
+// with the same coercions legacy AccountLimits.update reads from Python
+// dicts: non-dict patches and unknown keys are ignored, junk/negative
+// thresholds collapse to 0, blank overrides mean inherit, and the refresh
+// interval is clamped to [0, 168].
+func (s *AccountLimits) UpdateFromMap(limits map[string]any, creditsRefreshHours any) map[string]any {
+	patches := map[string]LimitPatch{}
+	for key, raw := range limits {
+		if !isLimitKey(key) {
+			continue
+		}
+		patchObject, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		patch := LimitPatch{}
+		if globalValue, present := patchObject["global"]; present {
+			number := asLimitInt(globalValue)
+			patch.HasGlobal = true
+			patch.Global = &number
+		}
+		if overrides, ok := patchObject["platforms"].(map[string]any); ok {
+			parsed := map[string]*int{}
+			for pid, value := range overrides {
+				name := strings.ToLower(strings.TrimSpace(pid))
+				if name == "" {
+					continue
+				}
+				parsed[name] = asLimitOverride(value)
+			}
+			patch.Platforms = parsed
+		}
+		patches[key] = patch
+	}
+	var hours *float64
+	if parsed, ok := asCreditsRefreshHours(creditsRefreshHours); ok {
+		hours = &parsed
+	}
+	return s.Update(patches, hours)
 }
 
 func isLimitKey(key string) bool {

@@ -3,6 +3,39 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2027-01-01 —— P8 第七十三片：根页、密钥池、日志、设置与限额六条控制台路由
+
+- 新增运行时 API 密钥存储（旧版 `api/keys.py` 逐字翻译）：`hub-` 前缀 +
+  `secrets.token_urlsafe(24)`（36 字符）、创建时返回一次明文、后续只出
+  掩码（前 8 + `…` + 后 4）、`enabled` 过滤、常量时间比对、JSON 持久化
+  到 `api_keys.json`（位于状态目录；未配置时回退旧版 `data/`）；控制台
+  `POST /api/console/keys`（`label` 去空白，空值为「未命名」）与
+  `DELETE /api/console/keys/{key_id}`（404「密钥不存在」，未初始化 503）。
+- 鉴权链接入运行时密钥：`authorize` 按旧版 `require_api_key` 顺序先校验配置
+  密钥、最后匹配控制台密钥；`keyIDFor` 修正为提取 bearer token 后返回配置
+  密钥的 `cfg-<sha256前8位>` 或控制台密钥的稳定 id，注入块范围选择器与请求
+  注入同步列出控制台密钥。
+- 新增控制台日志环形缓冲（旧版 `logging.py` 逐字翻译）：容量 500、丢弃
+  INFO 及以下的 `uvicorn.access`/`httpx`/`httpcore` 噪声（WARNING 以上保留）、
+  北京时间 `HH:MM:SS`、`recent_logs` 精确 level/limit 切片规则（`limit<=0`
+  仍取最后一条、按整环长度截断）；`GET /api/console/logs`（`limit` 非法整数
+  返回 422）；主进程把标准日志接到环形缓冲并跳过访问日志噪声。
+- 新增 `GET /api/console/settings`：一次返回 server（默认 127.0.0.1:8800 /
+  INFO / mock_upstream / 120s）、security（require_api_key 默认开启、
+  allowed_ips 默认 loopback、配置密钥数）、keys（仅掩码）、runtime（运行时
+  设置完整视图）、account_limits（限额表）、providers（含关闭的平台；models
+  去掉 `*` 与 kiro 不可路由的 `auto`；balance_unit 读取守卫额度单位缓存；
+  platform_enabled 读取运行时平台开关；enabled/origin 独立）。
+- 新增 `POST /api/console/settings/limits`：按旧版 `AccountLimits.update` 的
+  Python 强转规则解析 `{limits:{key:{global,platforms}},credits_refresh_hours}`
+  （非法/负数归 0、空白/null 覆盖项删除继承、未知键与非对象补丁忽略、刷新
+  小时夹到 0..168 且坏值保留当前值），并与注册表/账号池共享同一限额实例；
+  `limits` 非对象返回 400「limits 必须是对象」。
+- 新增 `GET /` 根页（`{"name":"apihub","version":"0.1.0","docs":"/docs"}`，
+  使用精确 `GET /{$}` 模式避免吞掉未知路径）。
+- 新增 23 项测试（密钥存储 7、日志环 8、限额解析/额度单位 2、控制台端点 6），
+  57 包全绿、四包 `-race` 绿、契约快照不变（sanity 78/81，snapshot in sync）。
+
 ## 2026-12-31 —— P8 第七十二片：账号管理端点（启停/改名/备用/出口/移入回收站/刷新/重载）
 
 - 新增共享账号文件操作包（旧版 `providers/account_admin.py`）：路径必须在

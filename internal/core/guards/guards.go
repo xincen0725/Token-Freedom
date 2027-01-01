@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -355,4 +356,36 @@ func QuotaBlocked(store QuotaStore, platform, realm, uid string, reserve *float6
 		return remaining <= 0
 	}
 	return remaining <= floor
+}
+
+// PlatformUnit returns the unit last recorded for any account of platform
+// (legacy guards._QUOTA_UNIT scan: first key starting with "<platform>:").
+// Rows are examined in key order so a settings read is deterministic.
+func (s *QuotaState) PlatformUnit(platform string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prefix := platform + ":"
+	keys := make([]string, 0, len(s.rows))
+	for key := range s.rows {
+		if strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if unit := s.rows[key].Unit; unit != "" {
+			return unit
+		}
+	}
+	return ""
+}
+
+// ReadQuotaUnit reads the shared guard file and returns platform's recorded
+// balance unit, "" when the file or a unit is absent. The settings page only
+// labels a field with this; it never triggers an upstream read.
+func ReadQuotaUnit(path, platform string) string {
+	if path == "" || platform == "" {
+		return ""
+	}
+	return NewQuotaState(path, nil).PlatformUnit(platform)
 }

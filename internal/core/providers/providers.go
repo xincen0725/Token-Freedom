@@ -52,6 +52,10 @@ type ProviderConfig struct {
 	QueueTimeoutSeconds float64  `json:"queue_timeout_seconds" toml:"queue_timeout_seconds"`
 	ListedModels        []string `json:"listed_models" toml:"listed_models"`
 	ExcludeModels       []string `json:"exclude_models" toml:"exclude_models"`
+	// Origin records where this descriptor came from (legacy
+	// ProviderConfig.origin): "config" for the deployment file or "runtime"
+	// for console-created routes.
+	Origin string `json:"origin" toml:"origin"`
 
 	modelPatterns []string
 }

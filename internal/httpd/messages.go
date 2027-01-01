@@ -23,11 +23,29 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	candidate := apikeys.Candidate(r.Header.Get("Authorization"), r.Header.Get)
-	if failure := apikeys.Check(candidate, s.Config.APIKeys, true, isLoopback(r)); failure != nil {
-		writeErr(w, failure.Status, failure.Message, failure.Typ, failure.Code)
-		return false
+	failure := apikeys.Check(candidate, s.Config.APIKeys, true, isLoopback(r))
+	if failure == nil {
+		return true
 	}
-	return true
+	// Console-minted keys live outside config.toml; legacy require_api_key
+	// consults them last, after config api_keys and key policies, so a config
+	// entry can always shadow one.
+	if token := bearerTokenFromCandidate(candidate); token != "" {
+		if store := s.consoleKeyStore(); store != nil && store.Matches(token) != nil {
+			return true
+		}
+	}
+	writeErr(w, failure.Status, failure.Message, failure.Typ, failure.Code)
+	return false
+}
+
+// bearerTokenFromCandidate extracts the token from a Candidate() value.
+func bearerTokenFromCandidate(candidate string) string {
+	scheme, token, hasToken := strings.Cut(strings.TrimSpace(candidate), " ")
+	if !hasToken || !strings.EqualFold(scheme, "bearer") {
+		return ""
+	}
+	return strings.TrimSpace(token)
 }
 
 // readRawBody reads the request body under the shared passthrough ceiling.

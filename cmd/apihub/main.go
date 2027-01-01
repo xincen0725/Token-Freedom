@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/xincen0725/token-freedom/internal/core/egress"
+	"github.com/xincen0725/token-freedom/internal/core/logbuffer"
 	providerscore "github.com/xincen0725/token-freedom/internal/core/providers"
 	"github.com/xincen0725/token-freedom/internal/core/runtimesettings"
 	"github.com/xincen0725/token-freedom/internal/httpd"
@@ -65,6 +66,8 @@ func (t *legacyTransport) Do(method, url string, headers map[string]string, body
 }
 
 func main() {
+	logRing := logbuffer.NewRing(logbuffer.DefaultCapacity)
+	log.SetOutput(io.MultiWriter(os.Stderr, logbuffer.LogWriter{Ring: logRing, Name: "apihub"}))
 	port := os.Getenv("TF_PORT")
 	if port == "" {
 		port = "8890"
@@ -95,7 +98,7 @@ func main() {
 		ModelsDir: modelsDir, SettingsFile: settingsFile, WebDir: webDir,
 		LegacyBase: legacyBase, APIKeys: apiKeys,
 		ProvidersFile: providersFile, Backend: backend, StateDir: stateDir,
-	}}
+	}, Logs: logRing}
 	if settingsFile != "" {
 		srv.Settings = runtimesettings.New(settingsFile)
 	}
