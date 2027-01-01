@@ -122,6 +122,12 @@ var MemoryPlatforms = []string{"workbuddy", "zcode", "qoder"}
 // NoMemoryPlatforms is the explicit complement for the console / diagnostics.
 var NoMemoryPlatforms = []string{"codearts", "grok", "kiro", "orca", "trae", "minimax", "vibe"}
 
+// Layouts returns every memory layout in table order (workbuddy, zcode,
+// qoder): the console lists one row per client from this slice.
+func Layouts() []Layout {
+	return append([]Layout{}, layouts...)
+}
+
 // LayoutFor returns the memory layout for platform, or false when the client
 // keeps no file-based memory.
 func LayoutFor(platform string) (Layout, bool) {

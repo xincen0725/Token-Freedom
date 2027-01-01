@@ -659,10 +659,23 @@ func (s *Settings) ToolOutputPolicy() (compress, archive bool) {
 	return s.ToolOutputCompressEnabled, s.ToolOutputArchiveEnabled
 }
 
+// MemoryConsole returns the raw operator knobs the memory console panel reads:
+// the project root anchoring existence checks and archives, the system-file
+// override, and whether the memory prompt block is enabled. A nil Settings
+// answers the legacy "settings missing" defaults (no root, no override, off).
+func (s *Settings) MemoryConsole() (projectRoot, systemFile string, enabled bool) {
+	if s == nil {
+		return "", "", false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.MemoryProjectRoot, s.MemorySystemFile, s.MemoryPromptEnabled
+}
+
 // MemoryPromptPolicy returns the memory-maintenance prompt switches (legacy
 // memory_prompt_enabled / memory_prompt_platforms / memory_system_file). An
 // empty platform list means every memory-capable platform; a nil store reads
-// off. The returned slice is a copy.
+// as off. The returned slice is a copy.
 func (s *Settings) MemoryPromptPolicy() (enabled bool, platforms []string, systemFile string) {
 	if s == nil {
 		return false, nil, ""
