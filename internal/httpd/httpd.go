@@ -104,6 +104,12 @@ type Server struct {
 	Logs *logbuffer.Ring
 	// storesMu guards lazy console store construction.
 	storesMu sync.Mutex
+	// egressMu guards the lazily built console egress pool; egressState is
+	// the process-lifetime pool + runtime-slot store (legacy
+	// app.state.egress / egress_slots), so expanded container children keep
+	// their Parent until the process ends.
+	egressMu    sync.Mutex
+	egressState *egressConsoleCtx
 }
 
 // Transport is the HTTP seam used by the passthrough shell. The shape is
@@ -136,6 +142,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/console/memory", s.handleConsoleMemoryState)
 	mux.HandleFunc("POST /api/console/memory/archive", s.handleConsoleMemoryArchive)
 	mux.HandleFunc("POST /api/console/memory/write", s.handleConsoleMemoryWrite)
+	mux.HandleFunc("POST /api/console/egress/slots", s.handleConsoleEgressSlotSave)
+	mux.HandleFunc("DELETE /api/console/egress/slots/{slot_id}", s.handleConsoleEgressSlotDelete)
 	mux.HandleFunc("GET /api/console/tavily", s.handleConsoleTavily)
 	mux.HandleFunc("POST /api/console/tavily/keys", s.handleConsoleTavilyAddKey)
 	mux.HandleFunc("DELETE /api/console/tavily/keys", s.handleConsoleTavilyRemoveKey)

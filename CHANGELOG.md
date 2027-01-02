@@ -3,6 +3,28 @@
 > 本文件是公开仓库文档面（README.md + 本文）中的变更记录，按时间倒序。
 > 记录只含「可公开」信息：里程碑、结构变化、公开契约面变化；内部工作细节在本地。
 
+## 2027-01-02 —— P8 第七十九片：控制台出口槽保存与删除
+
+- 新增两条仅回环控制台路由（旧版 `console_egress_slot_save` / `console_egress_slot_delete`
+  逐字翻译）：
+  - `POST /api/console/egress/slots`：创建或替换运行时出口槽。`config.toml` 的槽拒绝
+    修改；部分保存保留未携带字段（`keep_proxy` 保留已存代理地址，缺省的 label /
+    local_address / parent / enabled 沿用旧值，缺省与 null 的 subscription 沿用已记录
+    的订阅行）；新的或变更的订阅立即展开为 `<id>#n` 子槽并返回展开报告；纯停用不触发
+    重新展开，重新启用或启用状态的常规保存会重新展开；显式空订阅清空记录行。成功后
+    把运行时槽（含展开出的子节点）整份原子写入 `<state_dir>/egress_slots.json`，
+    写失败返回 500「槽位已生效但写入失败：…」。响应含 `slot`、`egress` 表、
+    `expanded`、`converter`/`converter_slot`/`parked`（当前进程无出口转换桥，恒为空/
+    false）。
+  - `DELETE /api/console/egress/slots/{slot_id}`：删除运行时槽（容器连同其子槽一起
+    消失）并重写槽存储；未知 id 404「出口槽 '<id>' 不存在」、配置槽 400 拒绝；
+    响应 `{ok, egress}`。
+- 出口池与槽存储按服务器实例懒构建并常驻（对齐旧版 `app.state.egress`），保证展开
+  出的子槽在进程内保留父容器关系、容器删除可级联；修复重复展开时已存在子槽在注册
+  顺序中重复追加的问题。
+- 新增 4 项路由测试；59 包全绿、三包 `-race` 绿、契约 sanity 78/81 且 snapshot in
+  sync；契约未实现路由 43 → 41 条。
+
 ## 2027-01-02 —— P8 第七十八片：出口订阅下载、节点展开与出口探测核心
 
 - 订阅下载（旧版 `providers/subscription.py` 的 `fetch` 逐字翻译）：带 Clash 风格

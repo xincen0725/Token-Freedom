@@ -86,6 +86,14 @@ func (p *Pool) ExpandSubscriptions(only string) map[string]any {
 			}
 		}
 		p.order = kept
+		// A child id already present in the pool (for example a previously
+		// expanded child reloaded from the slot store, which does not persist
+		// Parent) keeps its original position in the registration order; a
+		// dict assignment in legacy never moves an existing key.
+		inOrder := make(map[string]bool, len(p.order))
+		for _, id := range p.order {
+			inOrder[id] = true
+		}
 		slots := make([]string, 0, len(entries))
 		for index, entry := range entries {
 			slot := fmt.Sprintf("%s#%d", spec.ID, index+1)
@@ -109,7 +117,10 @@ func (p *Pool) ExpandSubscriptions(only string) map[string]any {
 				Origin:  "runtime",
 			}
 			p.specs[slot] = child
-			p.order = append(p.order, slot)
+			if !inOrder[slot] {
+				p.order = append(p.order, slot)
+				inOrder[slot] = true
+			}
 			slots = append(slots, slot)
 		}
 		p.mu.Unlock()
